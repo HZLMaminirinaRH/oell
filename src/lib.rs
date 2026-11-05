@@ -1,0 +1,346 @@
+//! oell_core — cœur Rust d'oell (moteur d'inférence GGUF multimodal adaptatif, Android).
+//!
+//! Ce fichier est la frontière JNI. Il reste volontairement mince :
+//! * un **registre de handles** (identifiants opaques, pas de pointeurs bruts) : un handle périmé
+//!   ou doublement libéré donne une erreur, jamais un comportement indéfini ;
+//! * aucune panique ne franchit la frontière (`catch_unwind`) et aucune erreur n'est déguisée en
+//!   texte : toute erreur devient une exception Java typée ;
+//! * le descripteur de fichier transmis par Kotlin (`detachFd`) est pris en charge immédiatement
+//!   (`OwnedFd`) : il est fermé sur tous les chemins d'erreur.
+
+pub mod adaptive;
+pub mod backend;
+pub mod device;
+pub mod error;
+pub mod inference;
+pub mod model;
+pub mod policy;
+pub mod template;
+pub mod vision;
+
+#[cfg(test)]
+mod testutil;
+
+use std::collections::HashMap;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use jni::objects::{JByteArray, JObject, JString};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+use serde::Deserialize;
+
+use backend::default_backend;
+use error::OellError;
+use inference::MAX_NEW_CAP;
+use model::ModelContext;
+use template::{Message, Role};
+
+// ───────────────────────────── registre de handles ─────────────────────────────
+
+static REGISTRY: OnceLock<Mutex<HashMap<i64, Arc<ModelContext>>>> = OnceLock::new();
+static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+
+fn registry() -> MutexGuard<'static, HashMap<i64, Arc<ModelContext>>> {
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+pub fn register(ctx: ModelContext) -> i64 {
+    let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    registry().insert(handle, Arc::new(ctx));
+    handle
+}
+
+pub fn lookup(handle: i64) -> Result<Arc<ModelContext>, OellError> {
+    registry().get(&handle).cloned().ok_or(OellError::InvalidHandle)
+}
+
+/// Idempotent. Les poids sont libérés quand le dernier appel en cours se termine (le `Arc`
+/// garde le moteur en vie pendant une génération) — jamais en plein milieu.
+pub fn unregister(handle: i64) -> bool {
+    let removed = registry().remove(&handle); // le verrou est relâché avant le `drop` (potentiellement long)
+    removed.is_some()
+}
+
+// ───────────────────────────── utilitaires JNI ─────────────────────────────
+
+fn init_logging() {
+    #[cfg(target_os = "android")]
+    android_logger::init_once(
+        android_logger::Config::default().with_tag("oell").with_max_level(log::LevelFilter::Info),
+    );
+}
+
+/// Prend possession du descripteur transmis par `ParcelFileDescriptor.detachFd()`.
+fn take_fd(raw: i32) -> Result<OwnedFd, OellError> {
+    if raw < 0 {
+        return Err(OellError::InvalidArgument("descripteur de fichier négatif".into()));
+    }
+    // SAFETY: fcntl(F_GETFD) ne fait que vérifier que le descripteur est ouvert.
+    if unsafe { libc::fcntl(raw, libc::F_GETFD) } == -1 {
+        return Err(OellError::InvalidArgument("descripteur de fichier invalide".into()));
+    }
+    // SAFETY: Kotlin a appelé `detachFd()` : le code natif est l'unique propriétaire du fd.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn read_jstring(env: &mut JNIEnv, s: &JString) -> Result<String, OellError> {
+    env.get_string(s).map(String::from).map_err(|e| OellError::InvalidArgument(format!("chaîne Java illisible : {e}")))
+}
+
+fn to_jstring(env: &mut JNIEnv, s: &str) -> Result<jstring, OellError> {
+    env.new_string(s)
+        .map(|j| j.into_raw())
+        .map_err(|e| OellError::Backend(format!("création de la chaîne Java impossible : {e}")))
+}
+
+fn throw(env: &mut JNIEnv, class: &str, msg: &str) {
+    if env.exception_check().unwrap_or(false) {
+        return; // une exception est déjà en attente
+    }
+    if env.throw_new(class, msg).is_err() {
+        log::error!("[oell_core] impossible de lever {class} : {msg}");
+    }
+}
+
+/// Exécute `body` sans jamais laisser une panique ou une erreur franchir la frontière JNI.
+fn guarded<T>(env: &mut JNIEnv, default: T, body: impl FnOnce(&mut JNIEnv) -> Result<T, OellError>) -> T {
+    match catch_unwind(AssertUnwindSafe(|| body(env))) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            log::error!("[oell_core] {e}");
+            throw(env, e.java_class(), &e.to_string());
+            default
+        }
+        Err(_) => {
+            log::error!("[oell_core] panique interceptée");
+            throw(env, "java/lang/IllegalStateException", "panique interne dans oell_core");
+            default
+        }
+    }
+}
+
+pub fn clamp_max_tokens(v: jint) -> u32 {
+    if v <= 0 {
+        0 // 0 = valeur par défaut du moteur
+    } else {
+        (v as u32).min(MAX_NEW_CAP)
+    }
+}
+
+#[derive(Deserialize)]
+struct WireMessage {
+    role: String,
+    content: String,
+}
+
+const MAX_MESSAGES: usize = 256;
+const MAX_JSON_BYTES: usize = 1 << 20;
+
+/// `[{"role":"system|user|assistant","content":"…"}, …]`
+pub fn parse_messages(json: &str) -> Result<Vec<Message>, OellError> {
+    if json.len() > MAX_JSON_BYTES {
+        return Err(OellError::InvalidArgument("historique trop volumineux (> 1 Mo)".into()));
+    }
+    let wire: Vec<WireMessage> = serde_json::from_str(json)
+        .map_err(|e| OellError::InvalidArgument(format!("JSON des messages invalide : {e}")))?;
+    if wire.is_empty() || wire.len() > MAX_MESSAGES {
+        return Err(OellError::InvalidArgument(format!("1 à {MAX_MESSAGES} messages attendus")));
+    }
+    wire.into_iter()
+        .map(|w| {
+            Role::parse(&w.role)
+                .map(|role| Message { role, content: w.content })
+                .ok_or_else(|| OellError::InvalidArgument(format!("rôle inconnu : {}", w.role)))
+        })
+        .collect()
+}
+
+// ───────────────────────────── points d'entrée JNI ─────────────────────────────
+// Classe Kotlin : com.oell.engine.GGUFEngine (méthodes `external` d'instance → `JObject`).
+
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeInitEngine(
+    mut env: JNIEnv,
+    _this: JObject,
+    fd_model: jint,
+    context_size: jint,
+    threads: jint,
+) -> jlong {
+    let fd = take_fd(fd_model); // en premier : le fd est fermé sur tous les chemins d'erreur
+    guarded(&mut env, 0, |_| {
+        init_logging();
+        let fd = fd?;
+        let ctx = u32::try_from(context_size).map_err(|_| OellError::InvalidArgument("context_size négatif".into()))?;
+        let thr = u32::try_from(threads).map_err(|_| OellError::InvalidArgument("threads négatif".into()))?;
+        Ok(register(ModelContext::load(default_backend(), fd, ctx, thr)?))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeInitVision(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    fd_mmproj: jint,
+) -> jboolean {
+    let fd = take_fd(fd_mmproj);
+    guarded(&mut env, JNI_FALSE, |_| {
+        let fd = fd?;
+        lookup(handle)?.attach_vision(fd)?;
+        Ok(JNI_TRUE)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateText(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    prompt: JString,
+    system_prompt: JString,
+    max_tokens: jint,
+) -> jstring {
+    guarded(&mut env, ptr::null_mut(), |env| {
+        let ctx = lookup(handle)?;
+        let user = read_jstring(env, &prompt)?;
+        let system = read_jstring(env, &system_prompt)?;
+        let mut msgs = Vec::with_capacity(2);
+        if !system.trim().is_empty() {
+            msgs.push(Message { role: Role::System, content: system });
+        }
+        msgs.push(Message { role: Role::User, content: user });
+        let text = ctx.chat(msgs, Vec::new(), clamp_max_tokens(max_tokens))?;
+        to_jstring(env, &text)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateChat(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    messages_json: JString,
+    max_tokens: jint,
+) -> jstring {
+    guarded(&mut env, ptr::null_mut(), |env| {
+        let ctx = lookup(handle)?;
+        let msgs = parse_messages(&read_jstring(env, &messages_json)?)?;
+        let text = ctx.chat(msgs, Vec::new(), clamp_max_tokens(max_tokens))?;
+        to_jstring(env, &text)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeAnalyzeImage(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    image_bytes: JByteArray,
+    prompt: JString,
+) -> jstring {
+    guarded(&mut env, ptr::null_mut(), |env| {
+        let ctx = lookup(handle)?;
+        let user = read_jstring(env, &prompt)?;
+        // la taille est vérifiée AVANT la copie : pas d'allocation démesurée
+        let len = env
+            .get_array_length(&image_bytes)
+            .map_err(|e| OellError::InvalidArgument(format!("tableau d'octets illisible : {e}")))?;
+        if len < 0 || len as usize > vision::MAX_IMAGE_BYTES {
+            return Err(OellError::InvalidArgument(format!("image de {len} octets refusée")));
+        }
+        let bytes = env
+            .convert_byte_array(&image_bytes)
+            .map_err(|e| OellError::InvalidArgument(format!("tableau d'octets illisible : {e}")))?;
+        let msgs = vec![Message { role: Role::User, content: user }];
+        let text = ctx.chat(msgs, vec![bytes], 0)?;
+        to_jstring(env, &text)
+    })
+}
+
+/// Silencieux si le handle est inconnu (annulation tardive après fermeture).
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeCancel(_env: JNIEnv, _this: JObject, handle: jlong) {
+    if let Ok(ctx) = lookup(handle) {
+        ctx.cancel();
+    }
+}
+
+/// Idempotent : libérer deux fois ne fait rien.
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeFreeEngine(_env: JNIEnv, _this: JObject, handle: jlong) {
+    unregister(handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::mock::MockBackend;
+    use crate::testutil::{gguf_fd, rich_device, shared_probe};
+    use std::os::fd::IntoRawFd;
+
+    fn new_ctx() -> ModelContext {
+        let (backend, _) = MockBackend::new();
+        let (probe, _) = shared_probe(rich_device());
+        ModelContext::load_with(Box::new(backend), gguf_fd(), 0, 0, probe).unwrap()
+    }
+
+    #[test]
+    fn handle_lifecycle_is_safe() {
+        let h = register(new_ctx());
+        let h2 = register(new_ctx());
+        assert!(h > 0 && h2 > 0 && h != h2);
+        assert!(lookup(h).is_ok());
+        assert!(unregister(h));
+        assert!(matches!(lookup(h), Err(OellError::InvalidHandle)), "handle périmé");
+        assert!(!unregister(h), "double libération sans effet");
+        assert!(matches!(lookup(0), Err(OellError::InvalidHandle)));
+        assert!(matches!(lookup(-7), Err(OellError::InvalidHandle)));
+        assert!(unregister(h2));
+    }
+
+    #[test]
+    fn in_flight_engine_survives_unregister() {
+        let h = register(new_ctx());
+        let ctx = lookup(h).unwrap(); // appel « en cours »
+        unregister(h);
+        let out = ctx.chat(vec![Message { role: Role::User, content: "salut".into() }], vec![], 16).unwrap();
+        assert_eq!(out, "Bonjour !");
+    }
+
+    #[test]
+    fn take_fd_validates_descriptors() {
+        assert!(take_fd(-1).is_err());
+        assert!(take_fd(1_000_000).is_err());
+        let raw = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
+        assert!(take_fd(raw).is_ok()); // l'OwnedFd retourné est aussitôt fermé
+        assert!(take_fd(raw).is_err(), "déjà fermé : détecté");
+    }
+
+    #[test]
+    fn max_tokens_is_clamped() {
+        assert_eq!(clamp_max_tokens(-5), 0);
+        assert_eq!(clamp_max_tokens(0), 0);
+        assert_eq!(clamp_max_tokens(512), 512);
+        assert_eq!(clamp_max_tokens(i32::MAX), MAX_NEW_CAP);
+    }
+
+    #[test]
+    fn messages_json_is_parsed_and_checked() {
+        let ok = parse_messages(
+            r#"[{"role":"system","content":"s"},{"role":"user","content":"u"},{"role":"model","content":"a"}]"#,
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 3);
+        assert_eq!(ok[2].role, Role::Assistant);
+        assert!(parse_messages("[]").is_err());
+        assert!(parse_messages("pas du json").is_err());
+        assert!(parse_messages(r#"[{"role":"root","content":"x"}]"#).is_err());
+        assert!(parse_messages(r#"[{"role":"user"}]"#).is_err());
+        let too_many = format!("[{}]", vec![r#"{"role":"user","content":"x"}"#; MAX_MESSAGES + 1].join(","));
+        assert!(parse_messages(&too_many).is_err());
+    }
+}

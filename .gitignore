@@ -1,0 +1,16 @@
+# Rust
+/target/
+
+# Bibliothèque native compilée (régénérée par cargo / cargo-ndk)
+android/app/src/main/jniLibs/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# Modèles GGUF : volumineux, ne jamais les versionner
+*.gguf

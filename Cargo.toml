@@ -1,0 +1,31 @@
+[package]
+name = "oell_core"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Cœur Rust d'oell : moteur d'inférence GGUF multimodal adaptatif pour Android (interface JNI)"
+publish = false
+
+[lib]
+name = "oell_core"
+# cdylib : liboell_core.so pour Android ; rlib : permet `cargo test` sur l'hôte
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+libc = "0.2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# "unwind" : les paniques sont interceptées à la frontière JNI (catch_unwind).
+# Avec "abort", la moindre panique tuerait toute l'application Android.
+panic = "unwind"
+strip = true
