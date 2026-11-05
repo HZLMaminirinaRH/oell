@@ -3,7 +3,7 @@
 `oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne pas** et ne modifie **jamais** les poids : ce qui évolue, c'est la configuration d'inférence (contexte, threads,
 échantillonnage) en fonction des ressources mesurées de l'appareil.
 
-> **État (v0.1)** — Le cœur Rust (politique, contrôleur, garde-fous, JNI) est complet.
+> **État (v0.2)** — Le cœur Rust (politique, contrôleur, garde-fous, JNI) est complet.
 > **Le backend llama.cpp n'est pas encore lié** : `default_backend()` renvoie `NotLinkedBackend`, qui échoue (`UnsupportedOperationException`).
 
 ## Architecture
@@ -33,7 +33,7 @@ n_ctx       = plus grand cran de {4096, 3072, 2048, 1536, 1024}, ≤ plafond dem
 threads     = min(plafond demandé ; cœurs performants ; 8)
 ```
 
-Au chargement : contexte minimal → **warm-up** (un passage fait résider les poids réellement utilisés)
+Au chargement : contrôle du plancher mémoire (avant tout chargement) → contexte minimal → **warm-up** (un passage fait résider les poids réellement utilisés)
 → planification sur la mémoire *mesurée* → reconstruction du **contexte seul**. Les poids (`mmap`,
 lecture seule) ne sont chargés qu'une fois. 
 
@@ -47,7 +47,7 @@ lecture seule) ne sont chargés qu'une fois.
 
 Toute politique est **validée** (`Policy::validate`) avant d'atteindre le backend. Si le rebuild ou la
 génération suivante échoue, **retour arrière** sur la dernière politique éprouvée ; si le retour
-arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et refuse proprement, un cas à "assouplir".
+arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et refuse proprement.
 ## Constat des réponses (« c-4096 + jinja »)
 
 - Fenêtre bornée : `prompt + image(s) + génération ≤ n_ctx` ; génération ≤ `n_ctx / 2` ; l'historique est
