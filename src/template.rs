@@ -60,7 +60,7 @@ impl Gemma4Template {
             .map_or(DEFAULT_SYSTEM, |m| m.content.trim());
         out.push_str("<|turn>system\n");
         if self.thinking {
-            out.push_str("<|think|>\n");
+            out.push_str("<|think|>"); // collé au texte système, comme dans le gabarit du GGUF
         }
         out.push_str(system);
         out.push_str("<turn|>\n");
@@ -68,12 +68,30 @@ impl Gemma4Template {
             out.push_str("<|turn>");
             out.push_str(m.role.tag());
             out.push('\n');
-            out.push_str(m.content.trim());
+            if m.role == Role::Assistant {
+                out.push_str(&strip_thinking(&m.content));
+            } else {
+                out.push_str(m.content.trim());
+            }
             out.push_str("<turn|>\n");
         }
         out.push_str("<|turn>model\n");
         out
     }
+}
+
+/// Retire d'une ancienne réponse du modèle ses blocs de raisonnement `<|channel>…<channel|>`
+/// (un bloc jamais refermé est coupé à son ouverture), puis rogne — comme la macro
+/// `strip_thinking` du gabarit Jinja embarqué dans le GGUF.
+fn strip_thinking(text: &str) -> String {
+    let mut out = String::new();
+    for part in text.split("<channel|>") {
+        match part.find("<|channel>") {
+            Some(i) => out.push_str(&part[..i]),
+            None => out.push_str(part),
+        }
+    }
+    out.trim().to_owned()
 }
 
 const CONTROL_TOKENS: [&str; 10] = [
@@ -137,7 +155,7 @@ mod tests {
     fn thinking_is_opt_in() {
         let msgs = [m(Role::System, "S"), m(Role::User, "U")];
         assert!(!Gemma4Template::default().render(&msgs, false).contains("<|think|>"));
-        assert!(Gemma4Template { thinking: true }.render(&msgs, false).starts_with("<|turn>system\n<|think|>\nS"));
+        assert!(Gemma4Template { thinking: true }.render(&msgs, false).starts_with("<|turn>system\n<|think|>S<turn|>"));
     }
 
     #[test]

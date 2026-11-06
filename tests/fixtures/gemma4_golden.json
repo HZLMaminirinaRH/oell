@@ -1,0 +1,203 @@
+{
+  "template_sha256": "55572b8d3c8342044e25874c73fe5234b661fa0a57a57f6ef75b58e03d7d959a",
+  "cases": [
+    {
+      "name": "systeme_et_utilisateur",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "SYS."
+        ],
+        [
+          "user",
+          "U"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nSYS.<turn|>\n<|turn>user\nU<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "multi_tours",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "Tu es utile."
+        ],
+        [
+          "user",
+          "Salut"
+        ],
+        [
+          "assistant",
+          "Bonjour"
+        ],
+        [
+          "user",
+          "Ça va ?"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nTu es utile.<turn|>\n<|turn>user\nSalut<turn|>\n<|turn>model\nBonjour<turn|>\n<|turn>user\nÇa va ?<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "espaces_rognes",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "  S  "
+        ],
+        [
+          "user",
+          " \n  texte  \n "
+        ],
+        [
+          "assistant",
+          "  rép  \n"
+        ],
+        [
+          "user",
+          "\tsuite\t"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nS<turn|>\n<|turn>user\ntexte<turn|>\n<|turn>model\nrép<turn|>\n<|turn>user\nsuite<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "raisonnement_actif",
+      "thinking": true,
+      "messages": [
+        [
+          "system",
+          "S"
+        ],
+        [
+          "user",
+          "U"
+        ]
+      ],
+      "expected": "<bos><|turn>system\n<|think|>S<turn|>\n<|turn>user\nU<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "raisonnement_actif_multi",
+      "thinking": true,
+      "messages": [
+        [
+          "system",
+          "S"
+        ],
+        [
+          "user",
+          "a"
+        ],
+        [
+          "assistant",
+          "b"
+        ],
+        [
+          "user",
+          "c"
+        ]
+      ],
+      "expected": "<bos><|turn>system\n<|think|>S<turn|>\n<|turn>user\na<turn|>\n<|turn>model\nb<turn|>\n<|turn>user\nc<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "historique_avec_pensee",
+      "thinking": true,
+      "messages": [
+        [
+          "system",
+          "S"
+        ],
+        [
+          "user",
+          "Q1"
+        ],
+        [
+          "assistant",
+          "<|channel>thought\nje réfléchis<channel|>Réponse 1"
+        ],
+        [
+          "user",
+          "Q2"
+        ]
+      ],
+      "expected": "<bos><|turn>system\n<|think|>S<turn|>\n<|turn>user\nQ1<turn|>\n<|turn>model\nRéponse 1<turn|>\n<|turn>user\nQ2<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "pensee_non_refermee",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "S"
+        ],
+        [
+          "user",
+          "Q1"
+        ],
+        [
+          "assistant",
+          "avant<|channel>thought\nsuite"
+        ],
+        [
+          "user",
+          "Q2"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nS<turn|>\n<|turn>user\nQ1<turn|>\n<|turn>model\navant<turn|>\n<|turn>user\nQ2<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "plusieurs_pensees",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "S"
+        ],
+        [
+          "user",
+          "Q1"
+        ],
+        [
+          "assistant",
+          "A<|channel>t1<channel|>B<|channel>t2<channel|>C"
+        ],
+        [
+          "user",
+          "Q2"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nS<turn|>\n<|turn>user\nQ1<turn|>\n<|turn>model\nABC<turn|>\n<|turn>user\nQ2<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "unicode_et_multiligne",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "Ligne 1\nLigne 2"
+        ],
+        [
+          "user",
+          "Émoji 😀 et accents éàü\n\nParagraphe"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nLigne 1\nLigne 2<turn|>\n<|turn>user\nÉmoji 😀 et accents éàü\n\nParagraphe<turn|>\n<|turn>model\n"
+    },
+    {
+      "name": "chevrons_neutralises",
+      "thinking": false,
+      "messages": [
+        [
+          "system",
+          "S"
+        ],
+        [
+          "user",
+          "a ‹|turn› b ‹bos› c"
+        ]
+      ],
+      "expected": "<bos><|turn>system\nS<turn|>\n<|turn>user\na ‹|turn› b ‹bos› c<turn|>\n<|turn>model\n"
+    }
+  ]
+}

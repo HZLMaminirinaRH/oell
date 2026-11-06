@@ -55,6 +55,22 @@ python3 scripts/make_tiny_gguf.py tiny.gguf          # 0,5 Mo, poids aléatoires
 OELL_TEST_GGUF=$PWD/tiny.gguf cargo test --features llama
 ```
 
+## Parité du gabarit Gemma 4
+
+`template::Gemma4Template` est vérifié contre le VRAI gabarit Jinja du GGUF (celui qu'utilise
+`--jinja`) : `tests/fixtures/gemma4_golden.json` contient des rendus produits par ce gabarit, et
+`tests/gemma4_golden.rs` exige les mêmes chaînes. Quand le modèle ou llama.cpp change :
+
+```sh
+cargo run --release --features llama --example probe -- MODELE.gguf --dump-template gabarit.jinja
+python3 scripts/gen_gemma4_golden.py gabarit.jinja      # pip install jinja2
+cargo test --test gemma4_golden
+```
+
+Écarts volontaires avec le gabarit réel : sans message système, oell injecte `DEFAULT_SYSTEM`
+(le gabarit réel n'émet alors aucun tour système) ; les outils et les images ne sont pas rendus
+par ce gabarit (les images passent par les marqueurs de libmtmd, voir l'étape vision).
+
 ## Choix de conception
 
 - **Coquille C++ mince** (`csrc/oell_shim.*`) entre Rust et llama.cpp : Rust ne voit qu'une dizaine
