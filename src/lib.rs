@@ -13,6 +13,8 @@ pub mod backend;
 pub mod device;
 pub mod error;
 pub mod inference;
+#[cfg(feature = "llama")]
+pub mod llama;
 pub mod model;
 pub mod policy;
 pub mod template;

@@ -14,3 +14,6 @@ android/.idea/
 
 # Modèles GGUF : volumineux, ne jamais les versionner
 *.gguf
+
+# Copie locale de llama.cpp (créée par scripts/fetch-llama.sh)
+/third_party/llama.cpp/
