@@ -1,23 +1,37 @@
 //! Liaison avec llama.cpp (commit épinglé : `third_party/LLAMA_CPP_COMMIT`) par la coquille C++
-//! `csrc/oell_shim.*` — étape 2a : chargement depuis un fd, informations, tokenisation, journal.
+//! `csrc/oell_shim.*`.
+//!
+//! * étape 2a : chargement depuis un fd, informations, tokenisation, journal ([`Model`]) ;
+//! * étape 2b : contexte et génération en flux, avec annulation, réutilisation du préfixe de la KV
+//!   et masquage des blocs de raisonnement ([`Context`]), puis le backend complet
+//!   ([`LlamaBackend`]) qui implémente [`Backend`].
 //!
 //! Tout ce qui touche à l'API de llama.cpp vit dans la coquille ; ce module ne connaît que sa
-//! frontière C, volontairement minuscule. Les étapes suivantes y ajouteront le contexte, la
-//! génération et le projecteur multimodal.
+//! frontière C, volontairement minuscule.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::mem::{size_of, MaybeUninit};
 use std::os::fd::{IntoRawFd, OwnedFd};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 
+use crate::backend::Backend;
 use crate::error::OellError;
+use crate::inference::{approx_tokens, Flow, GenRequest, GenStats, Sampling, StopReason};
+use crate::policy::Policy;
 
 mod ffi {
     use std::ffi::{c_char, c_int, c_void};
 
     #[repr(C)]
     pub struct OellModel {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    pub struct OellCtx {
         _private: [u8; 0],
     }
 
@@ -42,13 +56,55 @@ mod ffi {
         pub desc: [c_char; 128],
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct LoadOptions {
+        pub lazy: i32,
+        pub repack: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SamplingC {
+        pub temperature: f32,
+        pub top_p: f32,
+        pub top_k: i32,
+        pub repeat_penalty: f32,
+        pub suppress_channel: i32,
+        pub render_special: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct GenResultC {
+        pub prompt_tokens: i32,
+        pub reused_tokens: i32,
+        pub generated_tokens: i32,
+        pub stop: i32,
+        pub prefill_ms: f64,
+        pub decode_ms: f64,
+    }
+
     pub type LogFn = extern "C" fn(level: c_int, text: *const c_char, user: *mut c_void);
+    pub type PieceFn = extern "C" fn(bytes: *const c_char, len: usize, user: *mut c_void) -> c_int;
+    pub type CancelFn = extern "C" fn(user: *mut c_void) -> c_int;
+
+    pub const STOP_EOG: i32 = 0;
+    pub const STOP_MAX: i32 = 1;
+    pub const STOP_CANCEL: i32 = 2;
+    pub const STOP_CALLBACK: i32 = 3;
+    pub const STOP_CTX_FULL: i32 = 4;
 
     extern "C" {
-        pub fn oell_model_info_size() -> usize;
+        pub fn oell_struct_sizes(out: *mut usize);
         pub fn oell_set_log_callback(f: Option<LogFn>, user: *mut c_void);
         pub fn oell_system_info() -> *const c_char;
-        pub fn oell_model_load_fd(fd: c_int, err: *mut c_char, err_len: usize) -> *mut OellModel;
+        pub fn oell_model_load_fd(
+            fd: c_int,
+            opts: *const LoadOptions,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> *mut OellModel;
         pub fn oell_model_free(m: *mut OellModel);
         pub fn oell_model_info_get(m: *const OellModel, out: *mut ModelInfo) -> c_int;
         pub fn oell_chat_template(m: *const OellModel, buf: *mut c_char, cap: usize) -> i32;
@@ -69,8 +125,54 @@ mod ffi {
             special: bool,
             kind: *mut i32,
         ) -> i32;
+        pub fn oell_ctx_new(
+            m: *mut OellModel,
+            n_ctx: i32,
+            n_threads: i32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> *mut OellCtx;
+        pub fn oell_ctx_free(c: *mut OellCtx);
+        pub fn oell_ctx_n_ctx(c: *const OellCtx) -> i32;
+        pub fn oell_ctx_reset(c: *mut OellCtx);
+        pub fn oell_warmup(c: *mut OellCtx, err: *mut c_char, err_len: usize) -> c_int;
+        pub fn oell_generate(
+            c: *mut OellCtx,
+            prompt: *const c_char,
+            prompt_len: usize,
+            max_new: i32,
+            sampling: *const SamplingC,
+            on_piece: Option<PieceFn>,
+            piece_user: *mut c_void,
+            cancelled: Option<CancelFn>,
+            cancel_user: *mut c_void,
+            out: *mut GenResultC,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
     }
 }
+
+/// Garde-fou : les structures partagées avec C++ doivent avoir la même taille des deux côtés.
+fn check_abi() -> Result<(), OellError> {
+    let mut c = [0usize; 4];
+    // SAFETY : `c` est valide pour 4 `usize`.
+    unsafe { ffi::oell_struct_sizes(c.as_mut_ptr()) };
+    let rust = [
+        size_of::<ffi::ModelInfo>(),
+        size_of::<ffi::LoadOptions>(),
+        size_of::<ffi::SamplingC>(),
+        size_of::<ffi::GenResultC>(),
+    ];
+    if c != rust {
+        return Err(OellError::Backend(format!(
+            "disposition incompatible entre la coquille C++ {c:?} et Rust {rust:?}"
+        )));
+    }
+    Ok(())
+}
+
+// ───────────────────────────── modèle ─────────────────────────────
 
 /// Nature d'un jeton, telle que la coquille la rapporte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +220,42 @@ pub struct ModelInfo {
     pub n_params: u64,
 }
 
+/// Lecture à la demande des tenseurs que l'architecture marque (pour Gemma : la table d'embeddings
+/// par couche, énorme mais lue ligne par ligne). Sans cela, mmap préfaute TOUT le fichier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lazy {
+    /// Tout lire d'avance.
+    Off,
+    /// Au-delà de 4 Gio seulement (défaut de llama.cpp).
+    Auto,
+    /// Pour tous les tenseurs marqués.
+    On,
+}
+
+impl Lazy {
+    fn raw(self) -> i32 {
+        match self {
+            Self::Off => 0,
+            Self::Auto => 1,
+            Self::On => 2,
+        }
+    }
+}
+
+/// Réglages de chargement des poids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadOptions {
+    pub lazy: Lazy,
+    /// Réempaquetage CPU des poids (défaut de llama.cpp : plus rapide, mais copie en mémoire anonyme).
+    pub repack: bool,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self { lazy: Lazy::Auto, repack: true }
+    }
+}
+
 /// Modèle GGUF chargé (poids mappés en mémoire, lecture seule). Immuable après chargement.
 pub struct Model {
     raw: NonNull<ffi::OellModel>,
@@ -136,23 +274,21 @@ impl Drop for Model {
 }
 
 impl Model {
+    /// Charge un GGUF avec les réglages par défaut.
+    pub fn load(fd: OwnedFd) -> Result<Self, OellError> {
+        Self::load_with(fd, LoadOptions::default())
+    }
+
     /// Charge un GGUF depuis un descripteur de fichier **possédé** : il est fermé avec le modèle,
     /// ou immédiatement en cas d'échec.
-    pub fn load(fd: OwnedFd) -> Result<Self, OellError> {
+    pub fn load_with(fd: OwnedFd, opts: LoadOptions) -> Result<Self, OellError> {
         install_log_bridge();
-        // Garde-fou : la structure partagée avec C++ doit avoir la même taille des deux côtés.
-        // SAFETY : fonction pure sans argument.
-        let c_size = unsafe { ffi::oell_model_info_size() };
-        if c_size != size_of::<ffi::ModelInfo>() {
-            return Err(OellError::Backend(format!(
-                "disposition incompatible entre la coquille C++ ({c_size} octets) et Rust ({} octets)",
-                size_of::<ffi::ModelInfo>()
-            )));
-        }
+        check_abi()?;
+        let raw_opts = ffi::LoadOptions { lazy: opts.lazy.raw(), repack: i32::from(opts.repack) };
         let raw_fd = fd.into_raw_fd(); // la coquille en devient propriétaire, même si elle échoue
         let mut err = [0 as c_char; 256];
         // SAFETY : `err` est valide pour `err.len()` octets ; `raw_fd` est possédé.
-        let p = unsafe { ffi::oell_model_load_fd(raw_fd, err.as_mut_ptr(), err.len()) };
+        let p = unsafe { ffi::oell_model_load_fd(raw_fd, &raw_opts, err.as_mut_ptr(), err.len()) };
         match NonNull::new(p) {
             Some(raw) => Ok(Self { raw }),
             None => Err(OellError::Backend(format!("chargement du modèle : {}", cstr_lossy(&err)))),
@@ -320,5 +456,430 @@ unsafe fn cstr_ptr_lossy(p: *const c_char) -> String {
         String::new()
     } else {
         CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+// ───────────────────────────── flux UTF-8 ─────────────────────────────
+
+/// Un jeton peut couper un caractère UTF-8 en deux : on garde la fin incomplète pour le morceau
+/// suivant au lieu d'émettre des « � ».
+#[derive(Default)]
+struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    /// Ajoute des octets ; renvoie la partie désormais complète.
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(s) => {
+                    out.push_str(s);
+                    self.pending.clear();
+                    break;
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    out.push_str(&String::from_utf8_lossy(&self.pending[..valid]));
+                    match e.error_len() {
+                        None => {
+                            // fin incomplète : on attend la suite
+                            self.pending.drain(..valid);
+                            break;
+                        }
+                        Some(n) => {
+                            // octets invalides au milieu du flux : remplacés, on continue
+                            out.push('\u{FFFD}');
+                            self.pending.drain(..valid + n);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Fin de flux : ce qui reste (incomplet) devient « � ».
+    fn finish(&mut self) -> String {
+        let s = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        s
+    }
+}
+
+// ───────────────────────────── contexte et génération ─────────────────────────────
+
+/// Paramètres d'une génération.
+pub struct GenParams<'a> {
+    /// Prompt déjà rendu par le gabarit (sans BOS : le vocabulaire l'ajoute).
+    pub prompt: &'a str,
+    pub max_new: u32,
+    pub sampling: &'a Sampling,
+    /// Ne pas émettre les blocs de raisonnement `<|channel>…<channel|>`.
+    pub suppress_thinking: bool,
+    /// Écrire aussi le texte des jetons de contrôle (diagnostic).
+    pub render_special: bool,
+}
+
+/// Résultat d'une génération, avec les mesures utiles au diagnostic.
+#[derive(Clone, Copy, Debug)]
+pub struct GenOutcome {
+    pub prompt_tokens: u32,
+    /// Jetons du prompt retrouvés dans la KV (préfixe commun avec le tour précédent).
+    pub reused_tokens: u32,
+    pub generated_tokens: u32,
+    pub stop: StopReason,
+    pub prefill_ms: f64,
+    pub decode_ms: f64,
+}
+
+/// Contexte llama.cpp : KV + threads. Se recrée sans toucher aux poids.
+pub struct Context {
+    raw: NonNull<ffi::OellCtx>,
+    n_ctx: u32,
+    _model: Arc<Model>, // le modèle doit survivre au contexte
+}
+
+// SAFETY : un contexte n'est utilisé que par un fil à la fois (le backend est derrière un Mutex) ;
+// il n'est volontairement pas `Sync`.
+unsafe impl Send for Context {}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY : `raw` provient de `oell_ctx_new` et n'est libéré qu'ici.
+        unsafe { ffi::oell_ctx_free(self.raw.as_ptr()) }
+    }
+}
+
+struct PieceState<'a> {
+    on_piece: &'a mut dyn FnMut(&str) -> Flow,
+    utf8: Utf8Stream,
+    panicked: bool,
+    stopped: bool,
+}
+
+extern "C" fn piece_cb(bytes: *const c_char, len: usize, user: *mut c_void) -> c_int {
+    // SAFETY : `user` pointe vers le `PieceState` qui vit pendant tout l'appel à `oell_generate`.
+    let st = unsafe { &mut *user.cast::<PieceState<'_>>() };
+    if st.panicked || st.stopped {
+        return 1;
+    }
+    // SAFETY : la coquille transmet `len` octets valides.
+    let raw = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len) };
+    let text = st.utf8.push(raw);
+    if text.is_empty() {
+        return 0;
+    }
+    match catch_unwind(AssertUnwindSafe(|| (st.on_piece)(&text))) {
+        Ok(Flow::Continue) => 0,
+        Ok(Flow::Stop) => {
+            st.stopped = true;
+            1
+        }
+        Err(_) => {
+            st.panicked = true;
+            1
+        }
+    }
+}
+
+extern "C" fn cancel_cb(user: *mut c_void) -> c_int {
+    // SAFETY : `user` pointe vers l'`AtomicBool` de l'appelant, valide pendant tout l'appel.
+    let flag = unsafe { &*user.cast::<AtomicBool>() };
+    c_int::from(flag.load(Ordering::SeqCst))
+}
+
+impl Context {
+    pub fn new(model: &Arc<Model>, n_ctx: u32, n_threads: u32) -> Result<Self, OellError> {
+        let n_ctx_i = i32::try_from(n_ctx).map_err(|_| OellError::InvalidArgument("n_ctx trop grand".into()))?;
+        let n_threads_i =
+            i32::try_from(n_threads).map_err(|_| OellError::InvalidArgument("n_threads trop grand".into()))?;
+        let mut err = [0 as c_char; 256];
+        // SAFETY : le modèle est valide et survit au contexte (on garde l'`Arc`).
+        let p = unsafe { ffi::oell_ctx_new(model.raw.as_ptr(), n_ctx_i, n_threads_i, err.as_mut_ptr(), err.len()) };
+        let raw = NonNull::new(p)
+            .ok_or_else(|| OellError::Backend(format!("création du contexte : {}", cstr_lossy(&err))))?;
+        // SAFETY : `raw` est un contexte valide.
+        let real = unsafe { ffi::oell_ctx_n_ctx(raw.as_ptr()) };
+        Ok(Self { raw, n_ctx: u32::try_from(real).unwrap_or(n_ctx), _model: model.clone() })
+    }
+
+    /// Taille réellement allouée (llama.cpp peut l'arrondir).
+    pub fn n_ctx(&self) -> u32 {
+        self.n_ctx
+    }
+
+    /// Vide la KV et le cache de préfixe : le prochain prompt sera décodé en entier.
+    pub fn reset(&mut self) {
+        // SAFETY : `raw` est valide.
+        unsafe { ffi::oell_ctx_reset(self.raw.as_ptr()) }
+    }
+
+    /// Un décodage à blanc : les poids réellement utilisés deviennent résidents, la KV est vidée.
+    pub fn warmup(&mut self) -> Result<(), OellError> {
+        let mut err = [0 as c_char; 256];
+        // SAFETY : `raw` et `err` sont valides.
+        let rc = unsafe { ffi::oell_warmup(self.raw.as_ptr(), err.as_mut_ptr(), err.len()) };
+        if rc != 0 {
+            return Err(OellError::Backend(format!("échauffement : {}", cstr_lossy(&err))));
+        }
+        Ok(())
+    }
+
+    /// Génère en flux. `cancel` est surveillé avant chaque calcul et pendant ; `on_piece` peut
+    /// renvoyer [`Flow::Stop`]. Seuls les jetons nouveaux par rapport au tour précédent sont décodés.
+    pub fn generate(
+        &mut self,
+        p: &GenParams<'_>,
+        cancel: &AtomicBool,
+        on_piece: &mut dyn FnMut(&str) -> Flow,
+    ) -> Result<GenOutcome, OellError> {
+        let s = ffi::SamplingC {
+            temperature: p.sampling.temperature,
+            top_p: p.sampling.top_p,
+            top_k: i32::try_from(p.sampling.top_k).unwrap_or(i32::MAX),
+            repeat_penalty: p.sampling.repeat_penalty,
+            suppress_channel: i32::from(p.suppress_thinking),
+            render_special: i32::from(p.render_special),
+        };
+        let mut st = PieceState { on_piece, utf8: Utf8Stream::default(), panicked: false, stopped: false };
+        let mut out = ffi::GenResultC::default();
+        let mut err = [0 as c_char; 256];
+        let max_new = i32::try_from(p.max_new).unwrap_or(i32::MAX);
+        // SAFETY : tous les pointeurs sont valides pendant l'appel (synchrone) ; `st` et `cancel`
+        // ne sont lus que par les rappels ci-dessus.
+        let rc = unsafe {
+            ffi::oell_generate(
+                self.raw.as_ptr(),
+                p.prompt.as_ptr().cast(),
+                p.prompt.len(),
+                max_new,
+                &s,
+                Some(piece_cb),
+                ptr::addr_of_mut!(st).cast(),
+                Some(cancel_cb),
+                (cancel as *const AtomicBool).cast_mut().cast(),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        if st.panicked {
+            return Err(OellError::Backend("panique dans le rappel de flux".into()));
+        }
+        if rc != 0 {
+            return Err(OellError::Backend(format!("génération : {}", cstr_lossy(&err))));
+        }
+        if !st.stopped {
+            let tail = st.utf8.finish();
+            if !tail.is_empty() {
+                let _ = (st.on_piece)(&tail);
+            }
+        }
+        let stop = match out.stop {
+            ffi::STOP_EOG => StopReason::EndOfTurn,
+            ffi::STOP_MAX | ffi::STOP_CTX_FULL => StopReason::MaxTokens,
+            ffi::STOP_CANCEL => StopReason::Cancelled,
+            ffi::STOP_CALLBACK => StopReason::Guard,
+            other => return Err(OellError::Backend(format!("code d'arrêt inconnu : {other}"))),
+        };
+        Ok(GenOutcome {
+            prompt_tokens: out.prompt_tokens.max(0) as u32,
+            reused_tokens: out.reused_tokens.max(0) as u32,
+            generated_tokens: out.generated_tokens.max(0) as u32,
+            stop,
+            prefill_ms: out.prefill_ms,
+            decode_ms: out.decode_ms,
+        })
+    }
+}
+
+// ───────────────────────────── backend ─────────────────────────────
+
+/// Réglages du backend.
+#[derive(Clone, Copy, Debug)]
+pub struct LlamaOptions {
+    pub load: LoadOptions,
+    /// Masquer les blocs de raisonnement `<|channel>…<channel|>` du modèle (défaut : oui, tant
+    /// que le raisonnement n'est pas activé par l'application).
+    pub suppress_thinking: bool,
+    /// Diagnostic : écrire aussi le texte des jetons de contrôle.
+    pub render_special: bool,
+}
+
+impl Default for LlamaOptions {
+    fn default() -> Self {
+        Self { load: LoadOptions::default(), suppress_thinking: true, render_special: false }
+    }
+}
+
+/// Mesures de la dernière génération.
+pub type RunMetrics = GenOutcome;
+
+/// Backend d'inférence réel : implémente [`Backend`] avec llama.cpp.
+pub struct LlamaBackend {
+    opts: LlamaOptions,
+    model: Option<Arc<Model>>,
+    ctx: Option<Context>,
+    last: Option<RunMetrics>,
+}
+
+impl LlamaBackend {
+    pub fn new(opts: LlamaOptions) -> Self {
+        Self { opts, model: None, ctx: None, last: None }
+    }
+
+    /// Mesures de la dernière génération (jetons réutilisés, durées…).
+    pub fn last_run(&self) -> Option<&RunMetrics> {
+        self.last.as_ref()
+    }
+
+    /// Le modèle chargé, s'il y en a un (informations, tokenisation).
+    pub fn model(&self) -> Option<&Arc<Model>> {
+        self.model.as_ref()
+    }
+}
+
+fn rate(tokens: u32, ms: f64) -> f64 {
+    if ms > 0.0 {
+        f64::from(tokens) * 1000.0 / ms
+    } else {
+        0.0
+    }
+}
+
+impl Backend for LlamaBackend {
+    fn load_model(&mut self, fd: OwnedFd) -> Result<(), OellError> {
+        if self.model.is_some() {
+            return Err(OellError::Backend("un modèle est déjà chargé".into()));
+        }
+        self.model = Some(Arc::new(Model::load_with(fd, self.opts.load)?));
+        Ok(())
+    }
+
+    fn load_projector(&mut self, _mmproj: OwnedFd) -> Result<(), OellError> {
+        Err(OellError::Backend("projecteur multimodal : pas encore branché (étape 3)".into()))
+    }
+
+    fn rebuild_context(&mut self, policy: &Policy) -> Result<(), OellError> {
+        let model = self.model.clone().ok_or_else(|| OellError::Backend("aucun modèle chargé".into()))?;
+        // L'ancien contexte est libéré AVANT d'allouer le nouveau : le pic mémoire est un maximum,
+        // pas une somme. Les poids ne sont jamais touchés.
+        self.ctx = None;
+        self.ctx = Some(Context::new(&model, policy.n_ctx, policy.n_threads)?);
+        Ok(())
+    }
+
+    fn warmup(&mut self) -> Result<(), OellError> {
+        self.ctx.as_mut().ok_or_else(|| OellError::Backend("aucun contexte".into()))?.warmup()
+    }
+
+    fn generate(
+        &mut self,
+        req: &GenRequest,
+        cancel: &AtomicBool,
+        on_piece: &mut dyn FnMut(&str) -> Flow,
+    ) -> Result<GenStats, OellError> {
+        if !req.images.is_empty() {
+            return Err(OellError::Backend(
+                "images : le projecteur multimodal n'est pas encore branché (étape 3)".into(),
+            ));
+        }
+        let ctx =
+            self.ctx.as_mut().ok_or_else(|| OellError::Backend("aucun contexte : rebuild_context d'abord".into()))?;
+        let out = ctx.generate(
+            &GenParams {
+                prompt: &req.prompt,
+                max_new: req.max_new_tokens,
+                sampling: &req.sampling,
+                suppress_thinking: self.opts.suppress_thinking,
+                render_special: self.opts.render_special,
+            },
+            cancel,
+            on_piece,
+        )?;
+        let decoded = out.prompt_tokens.saturating_sub(out.reused_tokens);
+        log::info!(
+            "[oell] génération : prompt {} jetons (dont {} réutilisés) : {} décodés en {:.0} ms ({:.1} jetons/s) | {} jetons générés en {:.0} ms ({:.2} jetons/s) | arrêt : {:?}",
+            out.prompt_tokens,
+            out.reused_tokens,
+            decoded,
+            out.prefill_ms,
+            rate(decoded, out.prefill_ms),
+            out.generated_tokens,
+            out.decode_ms,
+            rate(out.generated_tokens, out.decode_ms),
+            out.stop
+        );
+        self.last = Some(out);
+        Ok(GenStats { prompt_tokens: out.prompt_tokens, generated_tokens: out.generated_tokens, stop: out.stop })
+    }
+
+    fn count_tokens(&self, text: &str) -> u32 {
+        match &self.model {
+            Some(m) => m.count_tokens(text).unwrap_or_else(|_| approx_tokens(text)),
+            None => approx_tokens(text),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(chunks: &[&[u8]]) -> (String, String) {
+        let mut s = Utf8Stream::default();
+        let mut out = String::new();
+        for c in chunks {
+            out.push_str(&s.push(c));
+        }
+        (out, s.finish())
+    }
+
+    #[test]
+    fn utf8_plain_ascii_passes_through() {
+        assert_eq!(feed(&[b"Bon", b"jour"]), ("Bonjour".to_owned(), String::new()));
+    }
+
+    #[test]
+    fn utf8_two_byte_char_split_across_pieces() {
+        let e = "é".as_bytes(); // C3 A9
+        assert_eq!(feed(&[b"caf", &e[..1], &e[1..]]), ("café".to_owned(), String::new()));
+    }
+
+    #[test]
+    fn utf8_emoji_split_at_every_boundary() {
+        let e = "😀".as_bytes(); // F0 9F 98 80
+        for cut in 1..4 {
+            assert_eq!(feed(&[&e[..cut], &e[cut..]]), ("😀".to_owned(), String::new()), "coupure à {cut}");
+        }
+        assert_eq!(feed(&[&e[..1], &e[1..2], &e[2..3], &e[3..]]), ("😀".to_owned(), String::new()));
+    }
+
+    #[test]
+    fn utf8_nothing_is_emitted_until_the_char_is_complete() {
+        let mut s = Utf8Stream::default();
+        let e = "é".as_bytes();
+        assert_eq!(s.push(&e[..1]), "");
+        assert_eq!(s.push(&e[1..]), "é");
+    }
+
+    #[test]
+    fn utf8_invalid_bytes_are_replaced_and_the_stream_continues() {
+        assert_eq!(feed(&[b"a", &[0xFF], b"b"]), ("a\u{FFFD}b".to_owned(), String::new()));
+    }
+
+    #[test]
+    fn utf8_incomplete_tail_becomes_a_replacement_char_at_the_end() {
+        let e = "é".as_bytes();
+        assert_eq!(feed(&[b"x", &e[..1]]), ("x".to_owned(), "\u{FFFD}".to_owned()));
+    }
+
+    #[test]
+    fn rate_handles_zero_duration() {
+        assert_eq!(rate(10, 0.0), 0.0);
+        assert!((rate(10, 500.0) - 20.0).abs() < 1e-9);
     }
 }

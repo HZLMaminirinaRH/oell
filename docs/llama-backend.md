@@ -1,8 +1,8 @@
 # Backend llama.cpp — notes d'intégration
 
-État : **étape 2a** (chargement depuis un fd, informations, tokenisation, journal).
-Prochaines étapes : 2b (contexte, génération, coût mémoire mesuré, parité du gabarit Gemma 4),
-2c (branchement dans `ModelContext`), puis la vision (libmtmd) et le projet Android.
+État : **étape 2b** — génération texte complète (contexte, flux, annulation, réutilisation du
+préfixe de la KV, mesures). Prochaines étapes : 2c (brancher `LlamaBackend` dans `default_backend`
+et le JNI), puis la vision (libmtmd) et le projet Android.
 
 ## Version épinglée
 
@@ -47,6 +47,36 @@ cargo run --release --features llama --example probe -- ~/models/gemma-4-E4B-it-
 Il contrôle, sur le vrai vocabulaire : chargement depuis un fd, empreinte mémoire (RssAnon /
 RssFile), tokenisation, rendu Gemma 4 de Rust, et la couverture de `template::neutralize`.
 
+## Conversation de test avec mesures
+
+```sh
+cargo build -j4 --release --features llama --example chat
+./target/release/examples/chat ~/models/gemma-4-E4B-it-Q3_K_M.gguf
+# options : --ctx N · --threads N · --max-new N · --lazy on|auto|off · --repack on|off
+#           --system TEXTE · --prompt TEXTE (répétable) · --raw (montre les jetons de contrôle) · -v
+```
+
+Sans `--prompt`, c'est un REPL (`/quit`, `/reset`, `/mem`). Il passe par `ModelContext` : gabarit,
+neutralisation, ajustement du contexte, politique adaptative, contrôleur et retour arrière sont
+exercés. Après chaque tour : durée, mémoire (RssAnon / RssFile) et défauts de page majeurs ; le
+journal `[oell] génération` donne les vitesses du prompt et de la génération, et le nombre de jetons
+du prompt réutilisés depuis le tour précédent.
+
+## Comparer les réglages de chargement
+
+```sh
+sh scripts/ab_lazy.sh ~/models/gemma-4-E4B-it-Q3_K_M.gguf > ~/ab.txt 2>&1
+```
+
+Trois réglages, mêmes questions, mêmes mesures : `--lazy auto` (défaut de llama.cpp),
+`--lazy on`, `--lazy on --repack off`.
+
+Le premier diagnostic réel (Gemma 4 E4B Q3_K_M, Termux) a montré qu'avec `lazy auto` **tout** le
+fichier est préchargé au chargement (RssFile +3717 Mo pour un fichier de 3,78 Go) et que 842 Mo de
+mémoire anonyme s'y ajoutent. Cause : mmap préfaute le fichier entier (`MAP_POPULATE`) sauf pour les
+tenseurs « paresseux », et le mode auto ne l'applique qu'au-delà de 4 Gio ; or Gemma 4 range ses
+embeddings par couche (énormes, lus ligne par ligne) dans un tenseur plus petit que cela.
+
 ## Tests sans vrai modèle
 
 ```sh
@@ -79,6 +109,17 @@ par ce gabarit (les images passent par les marqueurs de libmtmd, voir l'étape v
   reste ouvert tant que le modèle vit, puis est fermé avec lui ; il est fermé aussi sur tout échec.
   Pas de contournement par `/proc/self/fd`.
 - **mmap explicite** (`load_mode = MMAP`), CPU seulement (`n_gpu_layers = 0`).
+- **Cache de préfixe** : la KV garde les jetons du tour précédent ; au tour suivant, seul le suffixe
+  nouveau du prompt est décodé. Si le retour en arrière partiel est refusé (cache SWA), on repart de
+  zéro, sans erreur. Après toute annulation en plein calcul, la KV est vidée.
+- **Annulation** : surveillée avant chaque morceau de prompt, avant chaque jeton ET pendant le calcul
+  (callback d'abandon de ggml).
+- **Flux UTF-8** : un jeton peut couper un caractère en deux ; la fin incomplète est gardée pour le
+  morceau suivant (aucun « � » parasite).
+- **Blocs de raisonnement** `<|channel>…<channel|>` masqués par défaut (`suppress_thinking`) ; `--raw`
+  les montre.
+- **Ordre de libération** : l'ancien contexte est libéré AVANT d'allouer le nouveau (pic mémoire =
+  maximum, pas somme) ; les poids ne sont jamais rechargés.
 - **Bibliothèques statiques** compilées en code indépendant de la position (elles finissent dans un
   `.so`) ; pour l'APK : `OELL_CXX_STDLIB=c++_static`.
 
@@ -93,3 +134,9 @@ par ce gabarit (les images passent par les marqueurs de libmtmd, voir l'étape v
 - **Repack des poids** (`use_extra_bufts`, activé par défaut) : accélère le CPU mais peut copier
   les poids en mémoire anonyme au lieu de les laisser mappés (donc réclamables). Le diagnostic
   affiche RssAnon / RssFile après chargement ; à mesurer avant de décider.
+- **Budget mémoire** (`Device::spendable_mb`) : il ajoute à `MemAvailable` toute la mémoire anonyme
+  du processus, y compris celle des poids (842 Mo de copie de repack mesurés) qu'une reconstruction
+  du contexte ne libère pas ; et `MemAvailable` compte les pages du modèle mappé, que le noyau peut
+  évincer au détriment de notre propre vitesse. À corriger après mesure (base mesurée après chargement).
+- **Coût du contexte** : le modèle de coût par défaut (128 Kio/jeton) est très pessimiste pour Gemma 4
+  (2 têtes KV, fenêtre locale de 512) ; à remplacer par une mesure réelle.
