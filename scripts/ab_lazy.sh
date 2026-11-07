@@ -14,7 +14,7 @@ if [ ! -x "$BIN" ]; then
 fi
 Q1="Explique en trois phrases pourquoi le ciel est bleu."
 Q2="Et pourquoi les couchers de soleil sont-ils rouges ?"
-for CFG in "--lazy auto" "--lazy on" "--lazy on --repack off"; do
+for CFG in "--lazy auto --repack on" "--lazy on --repack on" "--lazy on --repack off"; do
   echo "################ réglage : $CFG"
   # shellcheck disable=SC2086
   "$BIN" "$MODEL" $CFG --max-new "$N" --prompt "$Q1" --prompt "$Q2" 2>&1

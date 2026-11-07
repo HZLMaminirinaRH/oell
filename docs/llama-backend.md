@@ -1,8 +1,9 @@
 # Backend llama.cpp — notes d'intégration
 
-État : **étape 2b** — génération texte complète (contexte, flux, annulation, réutilisation du
-préfixe de la KV, mesures). Prochaines étapes : 2c (brancher `LlamaBackend` dans `default_backend`
-et le JNI), puis la vision (libmtmd) et le projet Android.
+État : **étape 2c** — le backend est complet pour le texte (contexte, flux, annulation, réutilisation
+du préfixe de la KV, mesures) et branché dans `default_backend()`, donc dans la couche JNI quand la
+feature `llama` est active. Prochaines étapes : projet Android et CI (compilation croisée, APK), puis
+la vision (libmtmd).
 
 ## Version épinglée
 
@@ -77,6 +78,26 @@ mémoire anonyme s'y ajoutent. Cause : mmap préfaute le fichier entier (`MAP_PO
 tenseurs « paresseux », et le mode auto ne l'applique qu'au-delà de 4 Gio ; or Gemma 4 range ses
 embeddings par couche (énormes, lus ligne par ligne) dans un tenseur plus petit que cela.
 
+### Résultats mesurés (Gemma 4 E4B Q3_K_M, téléphone à 4 cœurs performants, contexte 4096)
+
+Deux tours de 40 jetons par réglage, `scripts/ab_lazy.sh`, mêmes questions.
+
+| Réglage | Chargement | RssAnon | RssFile | MemAvailable | Prompt | Décodage | Défauts majeurs |
+|---|---|---|---|---|---|---|---|
+| `lazy auto` + repack | 7,5 s | 1067 Mo | 3762 Mo | 3824 Mo | 10,1 jetons/s | 4,8–5,2 jetons/s | +814 |
+| `lazy on` + repack | 1,7 s | 1074 Mo | 2337 Mo | 3689 Mo | 10,2 jetons/s | 4,3–5,0 jetons/s | 0 |
+| `lazy on`, sans repack | 0,9 s | 304 Mo | 2324 Mo | 4316 Mo | 9,1 jetons/s | 5,3 jetons/s | 0 |
+
+Décision : **`lazy on` et sans repack** par défaut (`LoadOptions::default()`). La table d'embeddings
+par couche (≈ 1,4 Go) n'est plus préchargée ; la copie de repack (≈ 770 Mo anonymes) disparaît ; plus
+aucun défaut de page majeur ; seul le prompt va ~10 % moins vite. Les réglages restent modifiables
+(`--lazy`, `--repack` dans `chat`, `LlamaOptions` dans le code) : à réexaminer sur un appareil avec i8mm.
+
+Autres constats de ces mesures : le contexte 4096 coûte ≈ 225 Mo (≈ 55 Kio par jeton, fixe compris) ;
+le prompt avance à ≈ 10 jetons/s quel que soit le réglage, donc un prompt froid de 70 jetons coûte
+≈ 7 s et le cache de préfixe est ce qui rend la conversation fluide (second tour : 22 jetons décodés
+sur 133).
+
 ## Tests sans vrai modèle
 
 ```sh
@@ -135,8 +156,11 @@ par ce gabarit (les images passent par les marqueurs de libmtmd, voir l'étape v
   les poids en mémoire anonyme au lieu de les laisser mappés (donc réclamables). Le diagnostic
   affiche RssAnon / RssFile après chargement ; à mesurer avant de décider.
 - **Budget mémoire** (`Device::spendable_mb`) : il ajoute à `MemAvailable` toute la mémoire anonyme
-  du processus, y compris celle des poids (842 Mo de copie de repack mesurés) qu'une reconstruction
-  du contexte ne libère pas ; et `MemAvailable` compte les pages du modèle mappé, que le noyau peut
-  évincer au détriment de notre propre vitesse. À corriger après mesure (base mesurée après chargement).
-- **Coût du contexte** : le modèle de coût par défaut (128 Kio/jeton) est très pessimiste pour Gemma 4
-  (2 têtes KV, fenêtre locale de 512) ; à remplacer par une mesure réelle.
+  du processus, y compris celle des poids (jusqu'à 770 Mo de copie de repack) qu'une reconstruction
+  du contexte ne libère pas ; le budget annoncé (3953 / 3823 / 3701 Mo selon le réglage) décroît alors
+  que la mémoire réellement disponible augmente. Et `MemAvailable` compte les pages du modèle mappé,
+  que le noyau peut évincer au détriment de notre propre vitesse. À corriger avec une base mesurée
+  après chargement.
+- **Coût du contexte** : le modèle par défaut (512 Mo fixes + 128 Kio/jeton ≈ 1 Go à 4096) est ≈ 4 fois
+  trop pessimiste pour Gemma 4 (≈ 225 Mo mesurés) ; à remplacer par une mesure réelle. Conséquence : à
+  4096, la mémoire n'est pas le facteur limitant, la vitesse du prompt l'est.

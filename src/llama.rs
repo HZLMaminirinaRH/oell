@@ -243,16 +243,23 @@ impl Lazy {
 }
 
 /// Réglages de chargement des poids.
+///
+/// Défauts « mémoire d'abord », départagés par des mesures réelles (Gemma 4 E4B Q3_K_M, téléphone
+/// à 4 cœurs performants, 2 tours de 40 jetons) : `Lazy::On` + sans réempaquetage donne le
+/// chargement le plus rapide (0,9 s contre 7,5 s), 770 Mo de mémoire anonyme en moins, aucun défaut
+/// de page majeur et le décodage le plus rapide (5,3 jetons/s) ; le prompt va environ 10 % moins
+/// vite (9 contre 10 jetons/s). Voir `docs/llama-backend.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadOptions {
     pub lazy: Lazy,
-    /// Réempaquetage CPU des poids (défaut de llama.cpp : plus rapide, mais copie en mémoire anonyme).
+    /// Réempaquetage CPU des poids : copie en mémoire anonyme (+770 Mo mesurés) pour un prompt un peu
+    /// plus rapide. À réactiver sur un appareil avec i8mm si les mesures le justifient.
     pub repack: bool,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        Self { lazy: Lazy::Auto, repack: true }
+        Self { lazy: Lazy::On, repack: false }
     }
 }
 
@@ -875,6 +882,13 @@ mod tests {
     fn utf8_incomplete_tail_becomes_a_replacement_char_at_the_end() {
         let e = "é".as_bytes();
         assert_eq!(feed(&[b"x", &e[..1]]), ("x".to_owned(), "\u{FFFD}".to_owned()));
+    }
+
+    #[test]
+    fn default_load_options_are_memory_first() {
+        let d = LoadOptions::default();
+        assert_eq!(d.lazy, Lazy::On);
+        assert!(!d.repack);
     }
 
     #[test]

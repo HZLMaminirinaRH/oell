@@ -6,7 +6,7 @@
 //! Sans `--prompt`, c'est un REPL (`/quit`, `/reset`, `/mem`). Avec un ou plusieurs `--prompt`, les
 //! tours s'enchaînent dans la même conversation puis le programme s'arrête.
 //!
-//! Options : --ctx N · --threads N · --max-new N · --lazy on|auto|off · --repack on|off
+//! Options : --ctx N · --threads N · --max-new N · --lazy on|auto|off (défaut on) · --repack on|off (défaut off)
 //!           --system TEXTE · --prompt TEXTE (répétable) · --raw (montre les jetons de contrôle) · -v
 //!
 //! Il passe par `ModelContext`, donc toute la chaîne est exercée : gabarit, neutralisation,
@@ -68,8 +68,8 @@ fn parse_args() -> Result<Args, String> {
         ctx: 0,
         threads: 0,
         max_new: 256,
-        lazy: Lazy::Auto,
-        repack: true,
+        lazy: Lazy::On,
+        repack: false,
         raw: false,
         verbose: false,
         system: None,

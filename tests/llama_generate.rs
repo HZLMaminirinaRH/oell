@@ -10,7 +10,7 @@ use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oell_core::backend::Backend;
+use oell_core::backend::{default_backend, Backend};
 use oell_core::inference::{Flow, GenRequest, GenStats, Sampling, StopReason};
 use oell_core::llama::{LlamaBackend, LlamaOptions};
 use oell_core::model::ModelContext;
@@ -221,4 +221,16 @@ fn the_whole_engine_chats_through_model_context() {
     history.push(Message { role: Role::User, content: "et toi ?".to_owned() });
     engine.chat(history, vec![], 12).expect("second tour");
     assert!(engine.policy().n_ctx >= 1024);
+}
+
+#[test]
+fn the_default_backend_is_llama_cpp_when_the_feature_is_on() {
+    let Some(fd) = tiny_fd() else {
+        eprintln!("OELL_TEST_GGUF absent : test ignoré");
+        return;
+    };
+    // c'est ce backend que la couche JNI instancie : il ne doit plus répondre « non lié »
+    let mut b = default_backend();
+    b.load_model(fd).expect("le backend par défaut doit charger un GGUF");
+    b.rebuild_context(&policy(256, 2)).expect("contexte");
 }

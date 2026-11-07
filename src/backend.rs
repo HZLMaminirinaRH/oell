@@ -82,9 +82,17 @@ impl Backend for NotLinkedBackend {
     }
 }
 
+/// Backend utilisé par la couche JNI : llama.cpp avec la feature `llama`, sinon un backend qui
+/// échoue explicitement.
 pub fn default_backend() -> Box<dyn Backend> {
-    // Brancher ici le backend llama.cpp (feature `llama`) une fois lié.
-    Box::new(NotLinkedBackend)
+    #[cfg(feature = "llama")]
+    {
+        Box::new(crate::llama::LlamaBackend::new(crate::llama::LlamaOptions::default()))
+    }
+    #[cfg(not(feature = "llama"))]
+    {
+        Box::new(NotLinkedBackend)
+    }
 }
 
 #[cfg(test)]
