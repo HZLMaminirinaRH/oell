@@ -25,7 +25,7 @@ mod llama {
     use std::process::Command;
 
     /// Dans l'ordre d'édition de liens : les dépendants avant leurs dépendances.
-    const STATIC_LIBS: [&str; 5] = ["oell_shim", "llama", "ggml", "ggml-cpu", "ggml-base"];
+    const STATIC_LIBS: [&str; 7] = ["oell_shim", "mtmd", "vendor-hash", "llama", "ggml", "ggml-cpu", "ggml-base"];
 
     pub fn run() {
         let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

@@ -8,6 +8,8 @@
 //!
 //! Options : --ctx N · --threads N · --max-new N · --lazy on|auto|off (défaut on) · --repack on|off (défaut off)
 //!           --system TEXTE · --prompt TEXTE (répétable) · --raw (montre les jetons de contrôle) · -v
+//! Vision  : --mmproj FICHIER (projecteur multimodal) · --image FICHIER (JPEG ou PNG, joint au --prompt
+//!           suivant ; dans le REPL : /image FICHIER) · --image-tokens N (plafond par image, défaut 280)
 //!
 //! Il passe par `ModelContext`, donc toute la chaîne est exercée : gabarit, neutralisation,
 //! ajustement du contexte, politique adaptative, contrôleur, retour arrière.
@@ -49,8 +51,15 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
+struct Prompt {
+    text: String,
+    image: Option<PathBuf>,
+}
+
 struct Args {
     model: PathBuf,
+    mmproj: Option<PathBuf>,
+    image_tokens: u32,
     ctx: u32,
     threads: u32,
     max_new: u32,
@@ -59,12 +68,14 @@ struct Args {
     raw: bool,
     verbose: bool,
     system: Option<String>,
-    prompts: Vec<String>,
+    prompts: Vec<Prompt>,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         model: PathBuf::new(),
+        mmproj: None,
+        image_tokens: 280,
         ctx: 0,
         threads: 0,
         max_new: 256,
@@ -76,6 +87,7 @@ fn parse_args() -> Result<Args, String> {
         prompts: Vec::new(),
     };
     let mut have_model = false;
+    let mut pending_image: Option<PathBuf> = None;
     let mut it = std::env::args().skip(1);
     let num = |v: Option<String>, flag: &str| -> Result<u32, String> {
         v.ok_or(format!("{flag} attend une valeur"))?.parse().map_err(|_| format!("{flag} : nombre invalide"))
@@ -101,7 +113,13 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "--system" => a.system = Some(it.next().ok_or("--system attend un texte")?),
-            "--prompt" => a.prompts.push(it.next().ok_or("--prompt attend un texte")?),
+            "--prompt" => {
+                let text = it.next().ok_or("--prompt attend un texte")?;
+                a.prompts.push(Prompt { text, image: pending_image.take() });
+            }
+            "--mmproj" => a.mmproj = Some(PathBuf::from(it.next().ok_or("--mmproj attend un fichier")?)),
+            "--image" => pending_image = Some(PathBuf::from(it.next().ok_or("--image attend un fichier")?)),
+            "--image-tokens" => a.image_tokens = num(it.next(), "--image-tokens")?,
             "--raw" => a.raw = true,
             "-v" => a.verbose = true,
             other if other.starts_with('-') => return Err(format!("option inconnue : {other}")),
@@ -112,7 +130,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     if !have_model {
-        return Err("usage : chat <modele.gguf> [--ctx N] [--threads N] [--max-new N] [--lazy on|auto|off] [--repack on|off] [--system T] [--prompt T]... [--raw] [-v]".into());
+        return Err("usage : chat <modele.gguf> [--mmproj F] [--image F] [--image-tokens N] [--ctx N] [--threads N] [--max-new N] [--lazy on|auto|off] [--repack on|off] [--system T] [--prompt T]... [--raw] [-v]".into());
     }
     Ok(a)
 }
@@ -127,11 +145,24 @@ fn mem_line(label: &str, d: &Device, faults_base: u64) -> String {
     )
 }
 
-fn turn(engine: &ModelContext, history: &mut Vec<Message>, text: &str, max_new: u32) {
+fn turn(engine: &ModelContext, history: &mut Vec<Message>, text: &str, image: Option<&PathBuf>, max_new: u32) {
+    let images = match image {
+        Some(path) => match std::fs::read(path) {
+            Ok(bytes) => {
+                println!("(image jointe : {} — {} Ko)", path.display(), bytes.len() / 1024);
+                vec![bytes]
+            }
+            Err(e) => {
+                println!("\n[erreur] image illisible ({}) : {e}\n", path.display());
+                return;
+            }
+        },
+        None => Vec::new(),
+    };
     history.push(Message { role: Role::User, content: text.to_owned() });
     let before = Device::probe();
     let t0 = Instant::now();
-    match engine.chat(history.clone(), Vec::new(), max_new) {
+    match engine.chat(history.clone(), images, max_new) {
         Ok(answer) => {
             println!("\n{answer}\n");
             let p = engine.policy();
@@ -185,6 +216,7 @@ fn main() -> ExitCode {
         load: LoadOptions { lazy: args.lazy, repack: args.repack },
         suppress_thinking: !args.raw,
         render_special: args.raw,
+        image_max_tokens: args.image_tokens,
     };
 
     let d0 = Device::probe();
@@ -206,20 +238,45 @@ fn main() -> ExitCode {
     );
     println!("{}", mem_line("après le chargement", &Device::probe(), d0.major_faults));
 
+    if let Some(mmproj) = &args.mmproj {
+        let file = match File::open(mmproj) {
+            Ok(f) => f,
+            Err(e) => {
+                println!("[erreur] impossible d'ouvrir {} : {e}", mmproj.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let t1 = Instant::now();
+        if let Err(e) = engine.attach_vision(OwnedFd::from(file)) {
+            println!("[erreur] projecteur : {e}");
+            return ExitCode::FAILURE;
+        }
+        let p = engine.policy();
+        println!(
+            "[mesure] projecteur chargé : {:.1} s | plafond {} jetons par image | contexte {} · threads {}",
+            t1.elapsed().as_secs_f64(),
+            args.image_tokens,
+            p.n_ctx,
+            p.n_threads
+        );
+        println!("{}", mem_line("après le projecteur", &Device::probe(), d0.major_faults));
+    }
+
     let mut history: Vec<Message> = Vec::new();
     if let Some(s) = &args.system {
         history.push(Message { role: Role::System, content: s.clone() });
     }
 
     if !args.prompts.is_empty() {
-        for text in &args.prompts {
-            println!("\n> {text}");
-            turn(&engine, &mut history, text, args.max_new);
+        for pr in &args.prompts {
+            println!("\n> {}", pr.text);
+            turn(&engine, &mut history, &pr.text, pr.image.as_ref(), args.max_new);
         }
         return ExitCode::SUCCESS;
     }
 
-    println!("\nREPL : /quit pour sortir, /reset pour oublier la conversation, /mem pour la mémoire.");
+    println!("\nREPL : /quit pour sortir, /reset pour oublier la conversation, /mem pour la mémoire, /image FICHIER pour joindre une image au message suivant.");
+    let mut next_image: Option<PathBuf> = None;
     let stdin = std::io::stdin();
     loop {
         print!("> ");
@@ -234,7 +291,11 @@ fn main() -> ExitCode {
                 println!("(conversation oubliée)");
             }
             "/mem" => println!("{}", mem_line("maintenant", &Device::probe(), d0.major_faults)),
-            text => turn(&engine, &mut history, text, args.max_new),
+            cmd if cmd.starts_with("/image ") => {
+                next_image = Some(PathBuf::from(cmd.trim_start_matches("/image ").trim()));
+                println!("(l'image sera jointe au prochain message)");
+            }
+            text => turn(&engine, &mut history, text, next_image.take().as_ref(), args.max_new),
         }
     }
     ExitCode::SUCCESS

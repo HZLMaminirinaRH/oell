@@ -39,7 +39,7 @@ fn missing_system_message_means_the_default_system_prompt() {
     let user = Message { role: Role::User, content: "Salut".into() };
     let explicit = [Message { role: Role::System, content: DEFAULT_SYSTEM.into() }, user.clone()];
     let t = Gemma4Template::default();
-    assert_eq!(t.render(&[user.clone()], true), t.render(&explicit, true));
+    assert_eq!(t.render(std::slice::from_ref(&user), true), t.render(&explicit, true));
     // un message système vide ou blanc compte comme absent
     let blank = [Message { role: Role::System, content: "  \n ".into() }, user];
     assert_eq!(t.render(&blank, true), t.render(&explicit, true));

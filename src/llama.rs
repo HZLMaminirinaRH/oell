@@ -9,10 +9,12 @@
 //! Tout ce qui touche à l'API de llama.cpp vit dans la coquille ; ce module ne connaît que sa
 //! frontière C, volontairement minuscule.
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::mem::{size_of, MaybeUninit};
-use std::os::fd::{IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
@@ -21,6 +23,7 @@ use crate::backend::Backend;
 use crate::error::OellError;
 use crate::inference::{approx_tokens, Flow, GenRequest, GenStats, Sampling, StopReason};
 use crate::policy::Policy;
+use crate::vision::{sniff, ImageFormat};
 
 mod ffi {
     use std::ffi::{c_char, c_int, c_void};
@@ -33,6 +36,19 @@ mod ffi {
     #[repr(C)]
     pub struct OellCtx {
         _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    pub struct OellVision {
+        _private: [u8; 0],
+    }
+
+    /// Une image encodée en mémoire (`oell_image`).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Image {
+        pub data: *const u8,
+        pub len: usize,
     }
 
     /// Doit rester identique, champ pour champ, à `oell_model_info` (csrc/oell_shim.h).
@@ -150,12 +166,39 @@ mod ffi {
             err: *mut c_char,
             err_len: usize,
         ) -> c_int;
+        pub fn oell_vision_load(
+            m: *mut OellModel,
+            mmproj_path: *const c_char,
+            n_threads: i32,
+            image_max_tokens: i32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> *mut OellVision;
+        pub fn oell_vision_free(v: *mut OellVision);
+        pub fn oell_vision_image_tokens(v: *const OellVision) -> i32;
+        pub fn oell_generate_mm(
+            c: *mut OellCtx,
+            v: *mut OellVision,
+            prompt: *const c_char,
+            prompt_len: usize,
+            images: *const Image,
+            n_images: usize,
+            max_new: i32,
+            sampling: *const SamplingC,
+            on_piece: Option<PieceFn>,
+            piece_user: *mut c_void,
+            cancelled: Option<CancelFn>,
+            cancel_user: *mut c_void,
+            out: *mut GenResultC,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
     }
 }
 
 /// Garde-fou : les structures partagées avec C++ doivent avoir la même taille des deux côtés.
 fn check_abi() -> Result<(), OellError> {
-    let mut c = [0usize; 4];
+    let mut c = [0usize; 5];
     // SAFETY : `c` est valide pour 4 `usize`.
     unsafe { ffi::oell_struct_sizes(c.as_mut_ptr()) };
     let rust = [
@@ -163,6 +206,7 @@ fn check_abi() -> Result<(), OellError> {
         size_of::<ffi::LoadOptions>(),
         size_of::<ffi::SamplingC>(),
         size_of::<ffi::GenResultC>(),
+        size_of::<ffi::Image>(),
     ];
     if c != rust {
         return Err(OellError::Backend(format!(
@@ -643,6 +687,34 @@ impl Context {
         cancel: &AtomicBool,
         on_piece: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<GenOutcome, OellError> {
+        self.generate_inner(p, None, &[], cancel, on_piece)
+    }
+
+    /// Comme [`Context::generate`], avec des images : le prompt contient un marqueur `<__media__>`
+    /// par image, dans l'ordre. Le tour repart toujours d'une KV vide (aucun préfixe réutilisé, ni
+    /// pour ce tour ni pour le suivant) ; `prefill_ms` inclut l'encodage des images.
+    pub fn generate_with_images(
+        &mut self,
+        vision: &Vision,
+        p: &GenParams<'_>,
+        images: &[Vec<u8>],
+        cancel: &AtomicBool,
+        on_piece: &mut dyn FnMut(&str) -> Flow,
+    ) -> Result<GenOutcome, OellError> {
+        if images.is_empty() {
+            return Err(OellError::InvalidArgument("aucune image fournie".into()));
+        }
+        self.generate_inner(p, Some(vision), images, cancel, on_piece)
+    }
+
+    fn generate_inner(
+        &mut self,
+        p: &GenParams<'_>,
+        vision: Option<&Vision>,
+        images: &[Vec<u8>],
+        cancel: &AtomicBool,
+        on_piece: &mut dyn FnMut(&str) -> Flow,
+    ) -> Result<GenOutcome, OellError> {
         let s = ffi::SamplingC {
             temperature: p.sampling.temperature,
             top_p: p.sampling.top_p,
@@ -655,23 +727,45 @@ impl Context {
         let mut out = ffi::GenResultC::default();
         let mut err = [0 as c_char; 256];
         let max_new = i32::try_from(p.max_new).unwrap_or(i32::MAX);
+        let raw_images: Vec<ffi::Image> =
+            images.iter().map(|b| ffi::Image { data: b.as_ptr(), len: b.len() }).collect();
         // SAFETY : tous les pointeurs sont valides pendant l'appel (synchrone) ; `st` et `cancel`
-        // ne sont lus que par les rappels ci-dessus.
+        // ne sont lus que par les rappels ci-dessus ; `raw_images` pointe vers `images`, qui vit
+        // plus longtemps que l'appel.
         let rc = unsafe {
-            ffi::oell_generate(
-                self.raw.as_ptr(),
-                p.prompt.as_ptr().cast(),
-                p.prompt.len(),
-                max_new,
-                &s,
-                Some(piece_cb),
-                ptr::addr_of_mut!(st).cast(),
-                Some(cancel_cb),
-                (cancel as *const AtomicBool).cast_mut().cast(),
-                &mut out,
-                err.as_mut_ptr(),
-                err.len(),
-            )
+            match vision {
+                None => ffi::oell_generate(
+                    self.raw.as_ptr(),
+                    p.prompt.as_ptr().cast(),
+                    p.prompt.len(),
+                    max_new,
+                    &s,
+                    Some(piece_cb),
+                    ptr::addr_of_mut!(st).cast(),
+                    Some(cancel_cb),
+                    (cancel as *const AtomicBool).cast_mut().cast(),
+                    &mut out,
+                    err.as_mut_ptr(),
+                    err.len(),
+                ),
+                Some(v) => ffi::oell_generate_mm(
+                    self.raw.as_ptr(),
+                    v.raw.as_ptr(),
+                    p.prompt.as_ptr().cast(),
+                    p.prompt.len(),
+                    raw_images.as_ptr(),
+                    raw_images.len(),
+                    max_new,
+                    &s,
+                    Some(piece_cb),
+                    ptr::addr_of_mut!(st).cast(),
+                    Some(cancel_cb),
+                    (cancel as *const AtomicBool).cast_mut().cast(),
+                    &mut out,
+                    err.as_mut_ptr(),
+                    err.len(),
+                ),
+            }
         };
         if st.panicked {
             return Err(OellError::Backend("panique dans le rappel de flux".into()));
@@ -703,6 +797,53 @@ impl Context {
     }
 }
 
+// ───────────────────────────── vision ─────────────────────────────
+
+/// Projecteur multimodal (libmtmd) : encode les images en jetons que le modèle texte sait lire.
+pub struct Vision {
+    raw: NonNull<ffi::OellVision>,
+    image_tokens: u32,
+    _model: Arc<Model>, // le modèle texte doit survivre au projecteur
+}
+
+// SAFETY : comme `Context`, utilisé par un fil à la fois (le backend est derrière un Mutex) ;
+// volontairement pas `Sync`.
+unsafe impl Send for Vision {}
+
+impl Drop for Vision {
+    fn drop(&mut self) {
+        // SAFETY : `raw` provient de `oell_vision_load` et n'est libéré qu'ici.
+        unsafe { ffi::oell_vision_free(self.raw.as_ptr()) }
+    }
+}
+
+impl Vision {
+    /// Charge un projecteur depuis un CHEMIN (libmtmd n'accepte pas de descripteur).
+    /// `image_max_tokens` plafonne les jetons par image (≤ 512, la taille de micro-lot du contexte).
+    pub fn load(model: &Arc<Model>, mmproj: &Path, n_threads: u32, image_max_tokens: u32) -> Result<Self, OellError> {
+        let c_path = CString::new(mmproj.as_os_str().as_bytes())
+            .map_err(|_| OellError::InvalidArgument("chemin du projecteur invalide".into()))?;
+        let threads = i32::try_from(n_threads.max(1)).unwrap_or(1);
+        let max_tokens = i32::try_from(image_max_tokens).unwrap_or(0);
+        let mut err = [0 as c_char; 256];
+        // SAFETY : le modèle est valide et survit au projecteur (on garde l'`Arc`) ; les tampons
+        // sont valides pour les tailles transmises.
+        let p = unsafe {
+            ffi::oell_vision_load(model.raw.as_ptr(), c_path.as_ptr(), threads, max_tokens, err.as_mut_ptr(), err.len())
+        };
+        let raw = NonNull::new(p)
+            .ok_or_else(|| OellError::Backend(format!("chargement du projecteur : {}", cstr_lossy(&err))))?;
+        // SAFETY : `raw` est un projecteur valide.
+        let real = unsafe { ffi::oell_vision_image_tokens(raw.as_ptr()) };
+        Ok(Self { raw, image_tokens: u32::try_from(real).unwrap_or(image_max_tokens), _model: model.clone() })
+    }
+
+    /// Plafond de jetons par image.
+    pub fn image_tokens(&self) -> u32 {
+        self.image_tokens
+    }
+}
+
 // ───────────────────────────── backend ─────────────────────────────
 
 /// Réglages du backend.
@@ -714,28 +855,34 @@ pub struct LlamaOptions {
     pub suppress_thinking: bool,
     /// Diagnostic : écrire aussi le texte des jetons de contrôle.
     pub render_special: bool,
+    /// Plafond de jetons par image (Gemma 4 : 70, 140 ou 280 ; au plus 512, taille de micro-lot).
+    /// Chaque jeton d'image coûte autant qu'un jeton de texte au prompt (≈ 10 jetons/s mesurés).
+    pub image_max_tokens: u32,
 }
 
 impl Default for LlamaOptions {
     fn default() -> Self {
-        Self { load: LoadOptions::default(), suppress_thinking: true, render_special: false }
+        Self { load: LoadOptions::default(), suppress_thinking: true, render_special: false, image_max_tokens: 280 }
     }
 }
 
 /// Mesures de la dernière génération.
 pub type RunMetrics = GenOutcome;
 
-/// Backend d'inférence réel : implémente [`Backend`] avec llama.cpp.
+/// Backend d'inférence réel : implémente [`Backend`] avec llama.cpp (texte et images).
 pub struct LlamaBackend {
     opts: LlamaOptions,
     model: Option<Arc<Model>>,
     ctx: Option<Context>,
+    vision: Option<Vision>,
+    /// Threads de la dernière politique appliquée (le projecteur est chargé avec).
+    n_threads: u32,
     last: Option<RunMetrics>,
 }
 
 impl LlamaBackend {
     pub fn new(opts: LlamaOptions) -> Self {
-        Self { opts, model: None, ctx: None, last: None }
+        Self { opts, model: None, ctx: None, vision: None, n_threads: 4, last: None }
     }
 
     /// Mesures de la dernière génération (jetons réutilisés, durées…).
@@ -746,6 +893,21 @@ impl LlamaBackend {
     /// Le modèle chargé, s'il y en a un (informations, tokenisation).
     pub fn model(&self) -> Option<&Arc<Model>> {
         self.model.as_ref()
+    }
+
+    /// Vrai si un projecteur multimodal est chargé.
+    pub fn has_vision(&self) -> bool {
+        self.vision.is_some()
+    }
+
+    /// Charge un projecteur depuis un chemin (utile hors descripteur, par exemple dans les tests).
+    pub fn load_projector_path(&mut self, path: &Path) -> Result<(), OellError> {
+        let model = self.model.clone().ok_or_else(|| OellError::Backend("aucun modèle chargé".into()))?;
+        if self.vision.is_some() {
+            return Err(OellError::Backend("un projecteur est déjà chargé".into()));
+        }
+        self.vision = Some(Vision::load(&model, path, self.n_threads, self.opts.image_max_tokens)?);
+        Ok(())
     }
 }
 
@@ -766,16 +928,23 @@ impl Backend for LlamaBackend {
         Ok(())
     }
 
-    fn load_projector(&mut self, _mmproj: OwnedFd) -> Result<(), OellError> {
-        Err(OellError::Backend("projecteur multimodal : pas encore branché (étape 3)".into()))
+    fn load_projector(&mut self, mmproj: OwnedFd) -> Result<(), OellError> {
+        // libmtmd lit le projecteur par son chemin : on rouvre le descripteur par /proc/self/fd. Cela
+        // exige que le fichier soit rouvrable par son chemin (fichier ordinaire, ou privé à
+        // l'application). Côté Android, un document choisi par SAF doit d'abord être copié dans le
+        // stockage privé de l'application, puis son descripteur transmis ici.
+        let path = format!("/proc/self/fd/{}", mmproj.as_raw_fd());
+        self.load_projector_path(Path::new(&path))
+        // `mmproj` est fermé ici : libmtmd a lu tout le fichier.
     }
 
     fn rebuild_context(&mut self, policy: &Policy) -> Result<(), OellError> {
         let model = self.model.clone().ok_or_else(|| OellError::Backend("aucun modèle chargé".into()))?;
         // L'ancien contexte est libéré AVANT d'allouer le nouveau : le pic mémoire est un maximum,
-        // pas une somme. Les poids ne sont jamais touchés.
+        // pas une somme. Les poids (et le projecteur) ne sont jamais touchés.
         self.ctx = None;
         self.ctx = Some(Context::new(&model, policy.n_ctx, policy.n_threads)?);
+        self.n_threads = policy.n_threads;
         Ok(())
     }
 
@@ -789,24 +958,30 @@ impl Backend for LlamaBackend {
         cancel: &AtomicBool,
         on_piece: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<GenStats, OellError> {
-        if !req.images.is_empty() {
-            return Err(OellError::Backend(
-                "images : le projecteur multimodal n'est pas encore branché (étape 3)".into(),
-            ));
-        }
         let ctx =
             self.ctx.as_mut().ok_or_else(|| OellError::Backend("aucun contexte : rebuild_context d'abord".into()))?;
-        let out = ctx.generate(
-            &GenParams {
-                prompt: &req.prompt,
-                max_new: req.max_new_tokens,
-                sampling: &req.sampling,
-                suppress_thinking: self.opts.suppress_thinking,
-                render_special: self.opts.render_special,
-            },
-            cancel,
-            on_piece,
-        )?;
+        let params = GenParams {
+            prompt: &req.prompt,
+            max_new: req.max_new_tokens,
+            sampling: &req.sampling,
+            suppress_thinking: self.opts.suppress_thinking,
+            render_special: self.opts.render_special,
+        };
+        let out = if req.images.is_empty() {
+            ctx.generate(&params, cancel, on_piece)?
+        } else {
+            let vision = self
+                .vision
+                .as_ref()
+                .ok_or_else(|| OellError::Backend("images : aucun projecteur multimodal n'est chargé".into()))?;
+            // libmtmd décode JPEG, PNG, BMP et GIF ; le WebP exigerait ffmpeg (absent d'Android).
+            if req.images.iter().any(|b| sniff(b) == Some(ImageFormat::Webp)) {
+                return Err(OellError::InvalidArgument(
+                    "le WebP n'est pas pris en charge : convertir l'image en JPEG ou PNG".into(),
+                ));
+            }
+            ctx.generate_with_images(vision, &params, &req.images, cancel, on_piece)?
+        };
         let decoded = out.prompt_tokens.saturating_sub(out.reused_tokens);
         log::info!(
             "[oell] génération : prompt {} jetons (dont {} réutilisés) : {} décodés en {:.0} ms ({:.1} jetons/s) | {} jetons générés en {:.0} ms ({:.2} jetons/s) | arrêt : {:?}",
@@ -829,6 +1004,10 @@ impl Backend for LlamaBackend {
             Some(m) => m.count_tokens(text).unwrap_or_else(|_| approx_tokens(text)),
             None => approx_tokens(text),
         }
+    }
+
+    fn image_tokens(&self) -> u32 {
+        self.vision.as_ref().map_or(self.opts.image_max_tokens, Vision::image_tokens)
     }
 }
 

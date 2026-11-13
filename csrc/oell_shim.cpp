@@ -12,11 +12,14 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <unistd.h>
 
 #include "llama.h"
+#include "mtmd-helper.h"
+#include "mtmd.h"
 
 struct oell_model {
     llama_model* model = nullptr;
@@ -33,6 +36,13 @@ struct oell_ctx {
     llama_token ch_close = LLAMA_TOKEN_NULL;  // <channel|>  (fin)
     oell_cancel_fn cancel_fn = nullptr;       // lu par le callback d'abandon de ggml
     void* cancel_user = nullptr;
+    bool kv_media = false;  // la KV vient d'un tour avec image : `cached` ne la décrit pas
+};
+
+struct oell_vision {
+    mtmd_context* mctx = nullptr;
+    const oell_model* owner = nullptr;
+    int32_t image_tokens = 0;  // plafond de jetons par image
 };
 
 namespace {
@@ -104,6 +114,7 @@ llama_token single_special(const llama_vocab* v, const char* text) {
 void reset_kv(oell_ctx* c) {
     llama_memory_clear(llama_get_memory(c->ctx), true);
     c->cached.clear();
+    c->kv_media = false;
 }
 
 // Branche le rappel d'annulation le temps d'un appel et le retire quoi qu'il arrive
@@ -135,19 +146,154 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
 
 }  // namespace
 
+
+namespace {
+
+// Échantillonneur + boucle de génération, communs au texte seul et aux tours avec image.
+// La KV contient déjà le prompt (n_kv positions) et des logits frais.
+// `penalty_seed` : fin du prompt, que la pénalité de répétition doit voir. `track_cached` : suivre
+// les jetons décodés dans `c->cached` (texte seul) ; pour un tour avec image, la KV n'est pas décrite
+// par `cached` et `kv_media` force une remise à zéro au tour suivant.
+int run_generation(oell_ctx* c, const llama_vocab* v, const oell_sampling* s,
+                   const std::vector<llama_token>& penalty_seed, int32_t n_kv, int32_t max_new,
+                   oell_piece_fn on_piece, void* piece_user, oell_cancel_fn cancelled,
+                   void* cancel_user, bool track_cached, oell_gen_result* out, char* err,
+                   size_t err_len) {
+    const int32_t n_vocab = llama_vocab_n_tokens(v);
+    llama_sampler_chain_params sp = llama_sampler_chain_default_params();
+    sp.no_perf = true;
+    SamplerGuard smpl{llama_sampler_chain_init(sp)};
+    const bool penalize = s->repeat_penalty > 1.0f;
+    if (penalize) {
+        llama_sampler_chain_add(smpl.s, llama_sampler_init_penalties(n_vocab, 64, s->repeat_penalty, 0.0f, 0.0f));
+    }
+    if (s->temperature <= 0.0f) {
+        llama_sampler_chain_add(smpl.s, llama_sampler_init_greedy());
+    } else {
+        if (s->top_k > 0) {
+            llama_sampler_chain_add(smpl.s, llama_sampler_init_top_k(s->top_k));
+        }
+        if (s->top_p > 0.0f && s->top_p < 1.0f) {
+            llama_sampler_chain_add(smpl.s, llama_sampler_init_top_p(s->top_p, 1));
+        }
+        llama_sampler_chain_add(smpl.s, llama_sampler_init_temp(s->temperature));
+        llama_sampler_chain_add(smpl.s, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
+    if (penalize) {  // la pénalité doit voir la fin du prompt, pas seulement la réponse
+        const size_t from = penalty_seed.size() > 64 ? penalty_seed.size() - 64 : 0;
+        for (size_t i = from; i < penalty_seed.size(); ++i) {
+            llama_sampler_accept(smpl.s, penalty_seed[i]);
+        }
+    }
+
+    const auto t_dec = std::chrono::steady_clock::now();
+    int32_t generated = 0;
+    int32_t stop = OELL_STOP_MAX;
+    bool in_channel = false;
+    std::string piece(256, '\0');
+    const bool can_suppress = s->suppress_channel != 0 && c->ch_open != LLAMA_TOKEN_NULL && c->ch_close != LLAMA_TOKEN_NULL;
+    for (;;) {
+        if (generated >= max_new) {
+            stop = OELL_STOP_MAX;
+            break;
+        }
+        if (cancelled != nullptr && cancelled(cancel_user) != 0) {
+            stop = OELL_STOP_CANCEL;
+            break;
+        }
+        const llama_token tok = llama_sampler_sample(smpl.s, c->ctx, -1);
+        if (llama_vocab_is_eog(v, tok)) {
+            stop = OELL_STOP_EOG;
+            break;
+        }
+        ++generated;
+        bool emit = true;
+        if (can_suppress) {
+            if (tok == c->ch_open) {
+                in_channel = true;
+                emit = false;
+            } else if (tok == c->ch_close) {
+                in_channel = false;
+                emit = false;
+            } else if (in_channel) {
+                emit = false;
+            }
+        }
+        if (emit && on_piece != nullptr) {
+            int32_t len = llama_token_to_piece(v, tok, &piece[0], static_cast<int32_t>(piece.size()), 0, s->render_special != 0);
+            if (len < 0) {
+                piece.resize(static_cast<size_t>(-len));
+                len = llama_token_to_piece(v, tok, &piece[0], static_cast<int32_t>(piece.size()), 0, s->render_special != 0);
+            }
+            if (len > 0 && on_piece(piece.data(), static_cast<size_t>(len), piece_user) != 0) {
+                stop = OELL_STOP_CALLBACK;  // le jeton n'est pas décodé : la KV reste cohérente
+                break;
+            }
+        }
+        if (n_kv >= c->n_ctx) {
+            stop = OELL_STOP_CTX_FULL;
+            break;
+        }
+        llama_token next = tok;
+        const int32_t r = llama_decode(c->ctx, llama_batch_get_one(&next, 1));
+        if (r == 2) {
+            reset_kv(c);
+            stop = OELL_STOP_CANCEL;
+            break;
+        }
+        if (r != 0) {
+            reset_kv(c);
+            set_errf(err, err_len, "llama_decode a échoué pendant la génération (code %d)", r);
+            return -1;
+        }
+        ++n_kv;
+        if (track_cached) {
+            c->cached.push_back(tok);
+        }
+    }
+    out->decode_ms = ms_since(t_dec);
+    out->generated_tokens = generated;
+    out->stop = stop;
+    return 0;
+}
+
+struct ChunksGuard {
+    mtmd_input_chunks* p;
+    ~ChunksGuard() {
+        if (p != nullptr) {
+            mtmd_input_chunks_free(p);
+        }
+    }
+};
+
+struct BitmapsGuard {
+    std::vector<mtmd_bitmap*> v;
+    ~BitmapsGuard() {
+        for (mtmd_bitmap* b : v) {
+            if (b != nullptr) {
+                mtmd_bitmap_free(b);
+            }
+        }
+    }
+};
+
+}  // namespace
+
 extern "C" {
 
-void oell_struct_sizes(size_t out[4]) {
+void oell_struct_sizes(size_t out[5]) {
     out[0] = sizeof(oell_model_info);
     out[1] = sizeof(oell_load_options);
     out[2] = sizeof(oell_sampling);
     out[3] = sizeof(oell_gen_result);
+    out[4] = sizeof(oell_image);
 }
 
 void oell_set_log_callback(oell_log_fn fn, void* user) {
     g_log = fn;
     g_log_user = user;
     llama_log_set(log_trampoline, nullptr);
+    mtmd_helper_log_set(log_trampoline, nullptr);
 }
 
 const char* oell_system_info(void) {
@@ -429,7 +575,9 @@ int oell_generate(oell_ctx* c, const char* prompt, size_t prompt_len, int32_t ma
         std::memset(out, 0, sizeof(*out));
         CancelScope scope(c, cancelled, cancel_user);
         const llama_vocab* v = llama_model_get_vocab(c->owner->model);
-        const int32_t n_vocab = llama_vocab_n_tokens(v);
+        if (c->kv_media) {  // le tour précédent avait une image : sa KV n'est pas réutilisable
+            reset_kv(c);
+        }
 
         // 1) tokenisation : BOS ajouté par le vocabulaire, <|turn> & co reconnus comme jetons de
         //    contrôle (le texte de l'utilisateur a déjà été neutralisé côté Rust).
@@ -499,99 +647,166 @@ int oell_generate(oell_ctx* c, const char* prompt, size_t prompt_len, int32_t ma
         }
         out->prefill_ms = ms_since(t_pre);
 
-        // 4) échantillonneur de cette requête.
-        llama_sampler_chain_params sp = llama_sampler_chain_default_params();
-        sp.no_perf = true;
-        SamplerGuard smpl{llama_sampler_chain_init(sp)};
-        const bool penalize = s->repeat_penalty > 1.0f;
-        if (penalize) {
-            llama_sampler_chain_add(smpl.s, llama_sampler_init_penalties(n_vocab, 64, s->repeat_penalty, 0.0f, 0.0f));
+        // 4) génération.
+        return run_generation(c, v, s, tokens, n, max_new, on_piece, piece_user, cancelled, cancel_user,
+                              /*track_cached=*/true, out, err, err_len);
+    } catch (const std::exception& e) {
+        set_err(err, err_len, e.what());
+    } catch (...) {
+        set_err(err, err_len, "exception C++ inconnue");
+    }
+    return -1;
+}
+
+// ───────────── vision ─────────────
+
+oell_vision* oell_vision_load(oell_model* m, const char* mmproj_path, int32_t n_threads,
+                              int32_t image_max_tokens, char* err, size_t err_len) {
+    if (m == nullptr || m->model == nullptr || mmproj_path == nullptr || n_threads <= 0) {
+        set_err(err, err_len, "arguments invalides pour le chargement du projecteur");
+        return nullptr;
+    }
+    try {
+        mtmd_context_params p = mtmd_context_params_default();
+        p.use_gpu = false;
+        p.print_timings = false;
+        p.warmup = false;  // pas de passe à blanc : elle allouerait les tampons de calcul d'avance
+        p.n_threads = n_threads;
+        if (image_max_tokens > 0) {
+            p.image_max_tokens = image_max_tokens;
         }
-        if (s->temperature <= 0.0f) {
-            llama_sampler_chain_add(smpl.s, llama_sampler_init_greedy());
-        } else {
-            if (s->top_k > 0) {
-                llama_sampler_chain_add(smpl.s, llama_sampler_init_top_k(s->top_k));
-            }
-            if (s->top_p > 0.0f && s->top_p < 1.0f) {
-                llama_sampler_chain_add(smpl.s, llama_sampler_init_top_p(s->top_p, 1));
-            }
-            llama_sampler_chain_add(smpl.s, llama_sampler_init_temp(s->temperature));
-            llama_sampler_chain_add(smpl.s, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        mtmd_context* mctx = mtmd_init_from_file(mmproj_path, m->model, p);
+        if (mctx == nullptr) {
+            set_err(err, err_len,
+                    "libmtmd n'a pas pu charger ce projecteur (fichier invalide, ou qui ne correspond "
+                    "pas au modèle)");
+            return nullptr;
         }
-        if (penalize) {  // la pénalité doit voir la fin du prompt, pas seulement la réponse
-            for (size_t i = tokens.size() > 64 ? tokens.size() - 64 : 0; i < tokens.size(); ++i) {
-                llama_sampler_accept(smpl.s, tokens[i]);
+        if (!mtmd_support_vision(mctx)) {
+            mtmd_free(mctx);
+            set_err(err, err_len, "ce projecteur ne gère pas les images");
+            return nullptr;
+        }
+        oell_vision* vis = new (std::nothrow) oell_vision();
+        if (vis == nullptr) {
+            mtmd_free(mctx);
+            set_err(err, err_len, "mémoire insuffisante");
+            return nullptr;
+        }
+        vis->mctx = mctx;
+        vis->owner = m;
+        vis->image_tokens = image_max_tokens > 0 ? image_max_tokens : 0;
+        return vis;
+    } catch (const std::exception& e) {
+        set_err(err, err_len, e.what());
+    } catch (...) {
+        set_err(err, err_len, "exception C++ inconnue");
+    }
+    return nullptr;
+}
+
+void oell_vision_free(oell_vision* v) {
+    if (v == nullptr) {
+        return;
+    }
+    try {
+        if (v->mctx != nullptr) {
+            mtmd_free(v->mctx);
+        }
+    } catch (...) {
+    }
+    delete v;
+}
+
+int32_t oell_vision_image_tokens(const oell_vision* v) { return v != nullptr ? v->image_tokens : 0; }
+
+int oell_generate_mm(oell_ctx* c, oell_vision* vis, const char* prompt, size_t prompt_len,
+                     const oell_image* images, size_t n_images, int32_t max_new,
+                     const oell_sampling* s, oell_piece_fn on_piece, void* piece_user,
+                     oell_cancel_fn cancelled, void* cancel_user, oell_gen_result* out, char* err,
+                     size_t err_len) {
+    if (c == nullptr || c->ctx == nullptr || vis == nullptr || vis->mctx == nullptr || prompt == nullptr ||
+        images == nullptr || n_images == 0 || s == nullptr || out == nullptr || max_new < 0 ||
+        prompt_len > static_cast<size_t>(INT32_MAX)) {
+        set_err(err, err_len, "arguments invalides pour la génération avec image");
+        return -1;
+    }
+    try {
+        std::memset(out, 0, sizeof(*out));
+        CancelScope scope(c, cancelled, cancel_user);
+        const llama_vocab* v = llama_model_get_vocab(c->owner->model);
+
+        // 1) un tour avec image repart toujours d'une KV vide : aucun préfixe n'est réutilisable.
+        reset_kv(c);
+        c->kv_media = true;  // quoi qu'il arrive ensuite, le tour suivant repartira de zéro
+
+        // 2) un marqueur par image : on le vérifie nous-mêmes, car libmtmd répond par un code
+        //    différent selon l'endroit où le décalage est détecté (parfois une simple exception).
+        {
+            const std::string marker = mtmd_default_marker();
+            size_t markers = 0;
+            for (size_t pos = 0; (pos = std::string_view(prompt, prompt_len).find(marker, pos)) != std::string_view::npos;
+                 pos += marker.size()) {
+                ++markers;
+            }
+            if (markers != n_images) {
+                set_errf(err, err_len, "le nombre d'images (%d) ne correspond pas au nombre de marqueurs <__media__> du prompt (%d)",
+                         static_cast<int>(n_images), static_cast<int>(markers));
+                return -1;
             }
         }
 
-        // 5) génération.
-        const auto t_dec = std::chrono::steady_clock::now();
-        int32_t generated = 0;
-        int32_t stop = OELL_STOP_MAX;
-        bool in_channel = false;
-        std::string piece(256, '\0');
-        const bool can_suppress = s->suppress_channel != 0 && c->ch_open != LLAMA_TOKEN_NULL && c->ch_close != LLAMA_TOKEN_NULL;
-        for (;;) {
-            if (generated >= max_new) {
-                stop = OELL_STOP_MAX;
-                break;
-            }
-            if (cancelled != nullptr && cancelled(cancel_user) != 0) {
-                stop = OELL_STOP_CANCEL;
-                break;
-            }
-            const llama_token tok = llama_sampler_sample(smpl.s, c->ctx, -1);
-            if (llama_vocab_is_eog(v, tok)) {
-                stop = OELL_STOP_EOG;
-                break;
-            }
-            ++generated;
-            bool emit = true;
-            if (can_suppress) {
-                if (tok == c->ch_open) {
-                    in_channel = true;
-                    emit = false;
-                } else if (tok == c->ch_close) {
-                    in_channel = false;
-                    emit = false;
-                } else if (in_channel) {
-                    emit = false;
-                }
-            }
-            if (emit && on_piece != nullptr) {
-                int32_t len = llama_token_to_piece(v, tok, &piece[0], static_cast<int32_t>(piece.size()), 0, s->render_special != 0);
-                if (len < 0) {
-                    piece.resize(static_cast<size_t>(-len));
-                    len = llama_token_to_piece(v, tok, &piece[0], static_cast<int32_t>(piece.size()), 0, s->render_special != 0);
-                }
-                if (len > 0 && on_piece(piece.data(), static_cast<size_t>(len), piece_user) != 0) {
-                    stop = OELL_STOP_CALLBACK;  // le jeton n'est pas décodé : la KV reste cohérente
-                    break;
-                }
-            }
-            if (static_cast<int32_t>(c->cached.size()) >= c->n_ctx) {
-                stop = OELL_STOP_CTX_FULL;
-                break;
-            }
-            llama_token next = tok;
-            const int32_t r = llama_decode(c->ctx, llama_batch_get_one(&next, 1));
-            if (r == 2) {
-                reset_kv(c);
-                stop = OELL_STOP_CANCEL;
-                break;
-            }
-            if (r != 0) {
-                reset_kv(c);
-                set_errf(err, err_len, "llama_decode a échoué pendant la génération (code %d)", r);
+        // 3) décodage des images (JPEG, PNG, BMP, GIF ; le WebP exigerait ffmpeg).
+        BitmapsGuard bitmaps;
+        for (size_t i = 0; i < n_images; ++i) {
+            mtmd_helper_bitmap_wrapper w = mtmd_helper_bitmap_init_from_buf(
+                vis->mctx, images[i].data, images[i].len, false, mtmd_helper_init_opt_default());
+            if (w.bitmap == nullptr) {
+                set_errf(err, err_len, "image %d illisible ou format non pris en charge (JPEG, PNG)", static_cast<int>(i + 1));
                 return -1;
             }
-            c->cached.push_back(tok);
+            bitmaps.v.push_back(w.bitmap);
         }
-        out->decode_ms = ms_since(t_dec);
-        out->generated_tokens = generated;
-        out->stop = stop;
-        return 0;
+
+        // 4) tokenisation : le texte est coupé aux marqueurs <__media__>, chaque marqueur reçoit une image.
+        ChunksGuard chunks{mtmd_input_chunks_init()};
+        mtmd_input_text txt;
+        txt.text = prompt;
+        txt.text_len = prompt_len;
+        txt.add_special = true;
+        txt.parse_special = true;
+        const int32_t tr = mtmd_tokenize(vis->mctx, chunks.p, &txt, bitmaps.v.data(), bitmaps.v.size());
+        if (tr != 0) {
+            set_errf(err, err_len, "préparation de l'image impossible (code %d ; voir le journal de libmtmd)", tr);
+            return -1;
+        }
+        const size_t total = mtmd_helper_get_n_tokens(chunks.p);
+        if (total >= static_cast<size_t>(c->n_ctx)) {
+            set_errf(err, err_len, "prompt trop long : %d jetons (images comprises) pour un contexte de %d",
+                     static_cast<int>(total), c->n_ctx);
+            return -1;
+        }
+        out->prompt_tokens = static_cast<int32_t>(total);
+
+        // 5) encodage des images puis décodage de tous les morceaux dans la KV.
+        const auto t_pre = std::chrono::steady_clock::now();
+        llama_pos n_past = 0;
+        const int32_t er = mtmd_helper_eval_chunks(vis->mctx, c->ctx, chunks.p, 0, 0, c->n_batch, true, &n_past);
+        out->prefill_ms = ms_since(t_pre);
+        if (er != 0) {
+            const bool was_cancelled = cancelled != nullptr && cancelled(cancel_user) != 0;
+            reset_kv(c);
+            if (was_cancelled) {
+                out->stop = OELL_STOP_CANCEL;
+                return 0;
+            }
+            set_errf(err, err_len, "l'évaluation de l'image a échoué (code %d)", er);
+            return -1;
+        }
+
+        // 6) génération ; la KV n'est plus décrite par `cached` (voir kv_media).
+        return run_generation(c, v, s, {}, static_cast<int32_t>(n_past), max_new, on_piece, piece_user,
+                              cancelled, cancel_user, /*track_cached=*/false, out, err, err_len);
     } catch (const std::exception& e) {
         set_err(err, err_len, e.what());
     } catch (...) {

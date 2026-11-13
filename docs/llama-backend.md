@@ -1,9 +1,9 @@
 # Backend llama.cpp — notes d'intégration
 
-État : **étape 2c** — le backend est complet pour le texte (contexte, flux, annulation, réutilisation
-du préfixe de la KV, mesures) et branché dans `default_backend()`, donc dans la couche JNI quand la
-feature `llama` est active. Prochaines étapes : projet Android et CI (compilation croisée, APK), puis
-la vision (libmtmd).
+État : **étape 3** — texte et images. Le backend gère le contexte, le flux, l'annulation, la réutilisation
+du préfixe de la KV, les mesures et, avec un projecteur multimodal (mmproj), les images (libmtmd). Il est
+branché dans `default_backend()`, donc dans la couche JNI quand la feature `llama` est active. Prochaine
+étape : projet Android et CI (compilation croisée, APK).
 
 ## Version épinglée
 
@@ -98,13 +98,60 @@ le prompt avance à ≈ 10 jetons/s quel que soit le réglage, donc un prompt fr
 ≈ 7 s et le cache de préfixe est ce qui rend la conversation fluide (second tour : 22 jetons décodés
 sur 133).
 
+## Vision (images)
+
+Gemma 4 E4B se décrit avec un second fichier, le **projecteur** (`mmproj`), qui transforme une image en
+jetons que le modèle lit. À mettre à côté du modèle (≈ 1 Go en F16) :
+
+```sh
+mkdir -p ~/models
+curl -C - -L -o ~/models/mmproj-F16.gguf \
+  https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf
+```
+
+Essai, puis mesure du coût d'une image selon le plafond de jetons (70, 140 ou 280) :
+
+```sh
+./target/release/examples/chat ~/models/gemma-4-E4B-it-Q3_K_M.gguf \
+  --mmproj ~/models/mmproj-F16.gguf --image photo.jpg --prompt "Décris cette image."
+sh scripts/ab_vision.sh ~/models/gemma-4-E4B-it-Q3_K_M.gguf ~/models/mmproj-F16.gguf photo.jpg > ~/vision_ab.txt 2>&1
+```
+
+Ce qu'il faut savoir :
+
+- **Formats** : JPEG, PNG, BMP, GIF. Le WebP n'est pas décodé (libmtmd passerait par `ffmpeg`, absent
+  d'Android) : le backend le refuse avec un message clair ; côté Android, convertir en JPEG ou PNG.
+- **Un marqueur `<__media__>` par image** dans le prompt, dans l'ordre. `ModelContext` les pose après
+  neutralisation du texte de l'utilisateur ; le backend compare leur nombre à celui des images avant
+  d'appeler libmtmd.
+- **Une image coûte des jetons de prompt** : `--image-tokens` plafonne leur nombre (Gemma 4 : 70, 140,
+  280 ; jamais plus de 512, la taille du micro-lot). À ≈ 10 jetons/s, 280 jetons coûtent ≈ 28 s, sans
+  compter l'encodage de l'image.
+- **KV** : un tour avec image repart toujours d'une KV vide (aucun préfixe réutilisé), et le tour
+  suivant aussi (la KV ne se décrit plus par une suite de jetons). Seules les images du dernier message
+  sont envoyées au modèle.
+- **Mémoire** : le projecteur est lu en entier en mémoire anonyme (≈ sa taille) tant qu'il est chargé.
+  `ModelContext::attach_vision` en tient compte (taille du fichier + 256 Mo) pour planifier le contexte.
+- **Chemin, pas descripteur** : libmtmd charge le projecteur par son chemin. Le backend rouvre le
+  descripteur par `/proc/self/fd/N`, ce qui marche pour un fichier ordinaire. Sous Android, un document
+  choisi par SAF ne se rouvre pas forcément par son chemin : le copier d'abord dans le stockage privé de
+  l'application (≈ 1 Go, une seule fois) puis transmettre le descripteur de la copie.
+- Le même projecteur contient aussi l'encodeur audio de Gemma 4 : de la voix en entrée serait possible
+  plus tard.
+
 ## Tests sans vrai modèle
 
 ```sh
 pip install gguf numpy
-python3 scripts/make_tiny_gguf.py tiny.gguf          # 0,5 Mo, poids aléatoires
-OELL_TEST_GGUF=$PWD/tiny.gguf cargo test --features llama
+python3 scripts/make_tiny_gguf.py tiny.gguf                       # modèle texte, 0,5 Mo, poids aléatoires
+python3 scripts/make_tiny_mmproj.py tiny-mmproj.gguf tiny.png     # projecteur CLIP+MLP et image de test
+OELL_TEST_GGUF=$PWD/tiny.gguf OELL_TEST_MMPROJ=$PWD/tiny-mmproj.gguf OELL_TEST_IMAGE=$PWD/tiny.png \
+  cargo test --features llama
 ```
+
+Les tests qui ont besoin d'un fichier s'ignorent sans la variable correspondante. Les réponses sont du
+bruit : on vérifie la mécanique (flux, annulation, cache de préfixe, KV après une image, marqueurs,
+erreurs), pas la qualité.
 
 ## Parité du gabarit Gemma 4
 
@@ -141,6 +188,9 @@ par ce gabarit (les images passent par les marqueurs de libmtmd, voir l'étape v
   les montre.
 - **Ordre de libération** : l'ancien contexte est libéré AVANT d'allouer le nouveau (pic mémoire =
   maximum, pas somme) ; les poids ne sont jamais rechargés.
+- **Vision par libmtmd** : décodage des images (stb_image), découpage du prompt aux marqueurs, encodage,
+  puis évaluation de tous les morceaux dans la KV par le helper de libmtmd ; la génération reprend
+  ensuite avec la même boucle que pour le texte. Pas de sous-processus (`LLAMA_SUBPROCESS=OFF`).
 - **Bibliothèques statiques** compilées en code indépendant de la position (elles finissent dans un
   `.so`) ; pour l'APK : `OELL_CXX_STDLIB=c++_static`.
 

@@ -18,6 +18,7 @@ extern "C" {
 
 typedef struct oell_model oell_model;
 typedef struct oell_ctx oell_ctx;
+typedef struct oell_vision oell_vision;
 
 /* Nature d'un jeton (indépendante des constantes internes de llama.cpp). */
 enum {
@@ -81,9 +82,15 @@ typedef struct {
     double decode_ms;
 } oell_gen_result;
 
-/* Tailles des quatre structures partagées : info, load_options, sampling, gen_result.
+/* Une image encodée (JPEG, PNG…) en mémoire. */
+typedef struct {
+    const uint8_t* data;
+    size_t len;
+} oell_image;
+
+/* Tailles des cinq structures partagées : info, load_options, sampling, gen_result, image.
  * Rust les compare aux siennes (garde-fou de disposition mémoire). */
-void oell_struct_sizes(size_t out[4]);
+void oell_struct_sizes(size_t out[5]);
 
 void oell_set_log_callback(oell_log_fn fn, void* user);
 const char* oell_system_info(void);
@@ -132,6 +139,25 @@ int oell_generate(oell_ctx* c, const char* prompt, size_t prompt_len, int32_t ma
                   const oell_sampling* sampling, oell_piece_fn on_piece, void* piece_user,
                   oell_cancel_fn cancelled, void* cancel_user, oell_gen_result* out, char* err,
                   size_t err_len);
+
+/* ───────────── vision ───────────── */
+
+/* Charge un projecteur multimodal (mmproj) depuis un CHEMIN (libmtmd n'accepte pas de descripteur).
+ * `image_max_tokens` plafonne les jetons par image (≤ taille de micro-lot du contexte, 512 ici) ;
+ * 0 = valeur du fichier. Le modèle texte doit survivre au projecteur. */
+oell_vision* oell_vision_load(oell_model* m, const char* mmproj_path, int32_t n_threads,
+                              int32_t image_max_tokens, char* err, size_t err_len);
+void oell_vision_free(oell_vision* v);
+int32_t oell_vision_image_tokens(const oell_vision* v); /* plafond de jetons par image */
+
+/* Comme oell_generate, avec des images : le prompt contient un marqueur <__media__> par image, dans
+ * l'ordre. Repart toujours d'une KV vide (aucune réutilisation de préfixe pour ce tour, ni pour le
+ * suivant). `out->prompt_tokens` compte les jetons d'image ; `prefill_ms` inclut l'encodage. */
+int oell_generate_mm(oell_ctx* c, oell_vision* v, const char* prompt, size_t prompt_len,
+                     const oell_image* images, size_t n_images, int32_t max_new,
+                     const oell_sampling* sampling, oell_piece_fn on_piece, void* piece_user,
+                     oell_cancel_fn cancelled, void* cancel_user, oell_gen_result* out, char* err,
+                     size_t err_len);
 
 #ifdef __cplusplus
 }

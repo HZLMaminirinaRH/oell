@@ -21,9 +21,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 foreach(opt LLAMA_BUILD_COMMON LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES
-            LLAMA_BUILD_SERVER LLAMA_BUILD_APP LLAMA_BUILD_MTMD)
+            LLAMA_BUILD_SERVER LLAMA_BUILD_APP)
   set(${opt} OFF CACHE BOOL "" FORCE)
 endforeach()
+# Vision : libmtmd seule. Sans sous-processus : pas de repli ffmpeg (donc pas de WebP ni de vidéo),
+# indisponible sous Android de toute façon.
+set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+set(LLAMA_SUBPROCESS OFF CACHE BOOL "" FORCE)
 set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP ${OELL_GGML_OPENMP} CACHE BOOL "" FORCE)
 set(GGML_NATIVE ${OELL_GGML_NATIVE} CACHE BOOL "" FORCE)
@@ -31,4 +35,5 @@ set(GGML_NATIVE ${OELL_GGML_NATIVE} CACHE BOOL "" FORCE)
 add_subdirectory("${LLAMA_CPP_DIR}" llama EXCLUDE_FROM_ALL)
 
 add_library(oell_shim STATIC oell_shim.cpp oell_shim.h)
-target_link_libraries(oell_shim PUBLIC llama)
+target_link_libraries(oell_shim PUBLIC llama mtmd)
+target_include_directories(oell_shim PRIVATE "${LLAMA_CPP_DIR}/tools/mtmd")

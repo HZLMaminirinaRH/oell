@@ -188,7 +188,7 @@ fn a_prompt_longer_than_the_context_is_an_error_not_a_crash() {
 }
 
 #[test]
-fn images_are_refused_until_the_vision_step() {
+fn images_without_a_projector_are_refused() {
     let mut b = backend_or_skip!(256);
     let mut req = request(TURN_A, 4);
     req.images = vec![vec![0xFF, 0xD8, 0xFF, 0xE0]];
