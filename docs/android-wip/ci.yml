@@ -1,0 +1,100 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pas de -march=native en CI : un cache compilé sur un processeur serait réutilisé sur un autre.
+  OELL_GGML_NATIVE: "0"
+
+jobs:
+  rust:
+    name: Rust ${{ matrix.toolchain }} · fmt, clippy, tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["stable", "1.75.0"] # 1.75.0 = rust-version déclaré dans Cargo.toml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatage
+        if: matrix.toolchain == 'stable'
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+
+  rust-llama:
+    name: Rust + llama.cpp · tests avec un mini-modèle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: llama
+      - name: llama.cpp au commit épinglé
+        run: sh scripts/fetch-llama.sh
+      - name: Mini-modèle de test
+        run: |
+          pip install ./third_party/llama.cpp/gguf-py numpy
+          python3 scripts/make_tiny_gguf.py "$RUNNER_TEMP/tiny.gguf"
+      - name: Clippy (feature llama)
+        run: cargo clippy --all-targets --features llama --locked -- -D warnings
+      - name: Tests (feature llama)
+        env:
+          OELL_TEST_GGUF: ${{ runner.temp }}/tiny.gguf
+        run: cargo test --locked --features llama
+
+  android:
+    name: Bibliothèque Android · arm64-v8a
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - name: llama.cpp au commit épinglé
+        run: sh scripts/fetch-llama.sh
+      - name: Compiler liboell_core.so
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          OELL_CXX_STDLIB: c++_static
+          # pages de 16 Kio (Android 15+) : sans effet sur les appareils à pages de 4 Kio
+          RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+        run: cargo ndk -t arm64-v8a -p 30 -o android/app/src/main/jniLibs build --release --locked --features llama
+      - name: Contrôles de la bibliothèque
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: sh scripts/check-android-lib.sh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liboell_core-arm64-v8a
+          path: android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
+          if-no-files-found: error

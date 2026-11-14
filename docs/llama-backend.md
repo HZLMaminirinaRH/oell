@@ -1,9 +1,10 @@
 # Backend llama.cpp — notes d'intégration
 
-État : **étape 3** — texte et images. Le backend gère le contexte, le flux, l'annulation, la réutilisation
-du préfixe de la KV, les mesures et, avec un projecteur multimodal (mmproj), les images (libmtmd). Il est
-branché dans `default_backend()`, donc dans la couche JNI quand la feature `llama` est active. Prochaine
-étape : projet Android et CI (compilation croisée, APK).
+État : **étape 3b** — texte et images. Le backend gère le contexte, le flux, l'annulation, la réutilisation
+du préfixe de la KV, les mesures et, avec un projecteur multimodal (mmproj), les images (libmtmd), le
+projecteur étant chargé à la demande puis libéré. Il est branché dans `default_backend()`, donc dans la
+couche JNI quand la feature `llama` est active. Prochaine étape : projet Android et CI (voir le README et
+`docs/android-wip/`).
 
 ## Version épinglée
 
@@ -130,8 +131,13 @@ Ce qu'il faut savoir :
 - **KV** : un tour avec image repart toujours d'une KV vide (aucun préfixe réutilisé), et le tour
   suivant aussi (la KV ne se décrit plus par une suite de jetons). Seules les images du dernier message
   sont envoyées au modèle.
-- **Mémoire** : le projecteur est lu en entier en mémoire anonyme (≈ sa taille) tant qu'il est chargé.
-  `ModelContext::attach_vision` en tient compte (taille du fichier + 256 Mo) pour planifier le contexte.
+- **Mémoire et résidence** : le projecteur est lu en entier en mémoire anonyme (≈ sa taille, 953 Mo mesurés)
+  tant qu'il est chargé, et il se recharge en ≈ 2 s. `VisionResidency::OnDemand` (défaut) le charge pour
+  chaque tour avec image et le libère juste après (succès ou échec) ; `Resident` le garde. Le backend
+  garde le descripteur (ou le chemin) du mmproj pour pouvoir le recharger ; `unload_projector()` le libère
+  à la main (à brancher sur `onTrimMemory` côté Android). `chat --vision demand|resident` et
+  `scripts/ab_residency.sh` comparent les deux modes sur le vrai modèle. `ModelContext::attach_vision`
+  réserve la taille du fichier + 256 Mo pour planifier le contexte, projecteur chargé ou non (prudent).
 - **Chemin, pas descripteur** : libmtmd charge le projecteur par son chemin. Le backend rouvre le
   descripteur par `/proc/self/fd/N`, ce qui marche pour un fichier ordinaire. Sous Android, un document
   choisi par SAF ne se rouvre pas forcément par son chemin : le copier d'abord dans le stockage privé de

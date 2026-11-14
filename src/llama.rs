@@ -14,10 +14,11 @@ use std::mem::{size_of, MaybeUninit};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
+use std::time::Instant;
 
 use crate::backend::Backend;
 use crate::error::OellError;
@@ -846,6 +847,17 @@ impl Vision {
 
 // ───────────────────────────── backend ─────────────────────────────
 
+/// Combien de temps le projecteur multimodal reste en mémoire. Il pèse environ sa taille en mémoire
+/// anonyme (≈ 950 Mo pour Gemma 4 E4B en F16, encodeur audio compris) mais ne se recharge qu'en
+/// ≈ 2 s : à la demande, c'est presque gratuit devant les 30 à 70 s que coûte une image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisionResidency {
+    /// Chargé une fois, gardé en mémoire (rapide pour des images en rafale, lourd au repos).
+    Resident,
+    /// Chargé pour chaque tour avec image, libéré juste après (défaut).
+    OnDemand,
+}
+
 /// Réglages du backend.
 #[derive(Clone, Copy, Debug)]
 pub struct LlamaOptions {
@@ -858,11 +870,35 @@ pub struct LlamaOptions {
     /// Plafond de jetons par image (Gemma 4 : 70, 140 ou 280 ; au plus 512, taille de micro-lot).
     /// Chaque jeton d'image coûte autant qu'un jeton de texte au prompt (≈ 10 jetons/s mesurés).
     pub image_max_tokens: u32,
+    /// Résidence du projecteur multimodal en mémoire.
+    pub vision: VisionResidency,
 }
 
 impl Default for LlamaOptions {
     fn default() -> Self {
-        Self { load: LoadOptions::default(), suppress_thinking: true, render_special: false, image_max_tokens: 280 }
+        Self {
+            load: LoadOptions::default(),
+            suppress_thinking: true,
+            render_special: false,
+            image_max_tokens: 280,
+            vision: VisionResidency::OnDemand,
+        }
+    }
+}
+
+/// D'où se (re)charge le projecteur : un chemin, ou un descripteur gardé ouvert pour pouvoir relire
+/// le fichier (libmtmd ne lit que par chemin : on passe par `/proc/self/fd/N`).
+enum ProjectorSource {
+    Path(PathBuf),
+    Fd(OwnedFd),
+}
+
+impl ProjectorSource {
+    fn path(&self) -> PathBuf {
+        match self {
+            Self::Path(p) => p.clone(),
+            Self::Fd(fd) => PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd())),
+        }
     }
 }
 
@@ -874,7 +910,11 @@ pub struct LlamaBackend {
     opts: LlamaOptions,
     model: Option<Arc<Model>>,
     ctx: Option<Context>,
+    /// Projecteur actuellement en mémoire (toujours `None` au repos en mode `OnDemand`).
     vision: Option<Vision>,
+    /// Source du projecteur : il reste rechargeable même quand `vision` est `None`.
+    projector: Option<ProjectorSource>,
+    projector_loads: u32,
     /// Threads de la dernière politique appliquée (le projecteur est chargé avec).
     n_threads: u32,
     last: Option<RunMetrics>,
@@ -882,7 +922,16 @@ pub struct LlamaBackend {
 
 impl LlamaBackend {
     pub fn new(opts: LlamaOptions) -> Self {
-        Self { opts, model: None, ctx: None, vision: None, n_threads: 4, last: None }
+        Self {
+            opts,
+            model: None,
+            ctx: None,
+            vision: None,
+            projector: None,
+            projector_loads: 0,
+            n_threads: 4,
+            last: None,
+        }
     }
 
     /// Mesures de la dernière génération (jetons réutilisés, durées…).
@@ -895,18 +944,71 @@ impl LlamaBackend {
         self.model.as_ref()
     }
 
-    /// Vrai si un projecteur multimodal est chargé.
+    /// Vrai si un projecteur multimodal est disponible : en mémoire, ou rechargeable à la demande.
     pub fn has_vision(&self) -> bool {
+        self.projector.is_some()
+    }
+
+    /// Vrai si le projecteur occupe actuellement la mémoire.
+    pub fn vision_loaded(&self) -> bool {
         self.vision.is_some()
+    }
+
+    /// Nombre de chargements du projecteur depuis le début (vérification initiale comprise).
+    pub fn projector_loads(&self) -> u32 {
+        self.projector_loads
+    }
+
+    /// Libère la mémoire du projecteur ; il se rechargera tout seul au prochain tour avec image.
+    /// À appeler quand le système demande de la mémoire.
+    pub fn unload_projector(&mut self) {
+        if self.vision.take().is_some() {
+            log::info!("[oell] projecteur libéré (rechargé au prochain tour avec image)");
+        }
     }
 
     /// Charge un projecteur depuis un chemin (utile hors descripteur, par exemple dans les tests).
     pub fn load_projector_path(&mut self, path: &Path) -> Result<(), OellError> {
-        let model = self.model.clone().ok_or_else(|| OellError::Backend("aucun modèle chargé".into()))?;
-        if self.vision.is_some() {
+        self.attach_projector(ProjectorSource::Path(path.to_owned()))
+    }
+
+    fn attach_projector(&mut self, source: ProjectorSource) -> Result<(), OellError> {
+        if self.model.is_none() {
+            return Err(OellError::Backend("aucun modèle chargé".into()));
+        }
+        if self.projector.is_some() {
             return Err(OellError::Backend("un projecteur est déjà chargé".into()));
         }
-        self.vision = Some(Vision::load(&model, path, self.n_threads, self.opts.image_max_tokens)?);
+        // Chargé une fois pour vérifier qu'il convient au modèle : mieux vaut l'erreur tout de suite
+        // qu'au premier tour avec image.
+        self.projector = Some(source);
+        if let Err(e) = self.ensure_vision() {
+            self.projector = None;
+            return Err(e);
+        }
+        if self.opts.vision == VisionResidency::OnDemand {
+            self.vision = None;
+            log::info!("[oell] projecteur vérifié puis libéré : il sera chargé à la demande");
+        }
+        Ok(())
+    }
+
+    /// Garantit que le projecteur est en mémoire (le recharge au besoin).
+    fn ensure_vision(&mut self) -> Result<(), OellError> {
+        if self.vision.is_some() {
+            return Ok(());
+        }
+        let model = self.model.clone().ok_or_else(|| OellError::Backend("aucun modèle chargé".into()))?;
+        let path = self
+            .projector
+            .as_ref()
+            .ok_or_else(|| OellError::Backend("images : aucun projecteur multimodal n'est chargé".into()))?
+            .path();
+        let t0 = Instant::now();
+        let vision = Vision::load(&model, &path, self.n_threads, self.opts.image_max_tokens)?;
+        self.projector_loads += 1;
+        log::info!("[oell] projecteur chargé en {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        self.vision = Some(vision);
         Ok(())
     }
 }
@@ -932,10 +1034,9 @@ impl Backend for LlamaBackend {
         // libmtmd lit le projecteur par son chemin : on rouvre le descripteur par /proc/self/fd. Cela
         // exige que le fichier soit rouvrable par son chemin (fichier ordinaire, ou privé à
         // l'application). Côté Android, un document choisi par SAF doit d'abord être copié dans le
-        // stockage privé de l'application, puis son descripteur transmis ici.
-        let path = format!("/proc/self/fd/{}", mmproj.as_raw_fd());
-        self.load_projector_path(Path::new(&path))
-        // `mmproj` est fermé ici : libmtmd a lu tout le fichier.
+        // stockage privé de l'application, puis son descripteur transmis ici. Le descripteur reste
+        // ouvert dans le backend : c'est lui qui permet de recharger le projecteur à la demande.
+        self.attach_projector(ProjectorSource::Fd(mmproj))
     }
 
     fn rebuild_context(&mut self, policy: &Policy) -> Result<(), OellError> {
@@ -958,8 +1059,21 @@ impl Backend for LlamaBackend {
         cancel: &AtomicBool,
         on_piece: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<GenStats, OellError> {
-        let ctx =
-            self.ctx.as_mut().ok_or_else(|| OellError::Backend("aucun contexte : rebuild_context d'abord".into()))?;
+        if self.ctx.is_none() {
+            return Err(OellError::Backend("aucun contexte : rebuild_context d'abord".into()));
+        }
+        if !req.images.is_empty() {
+            if self.projector.is_none() {
+                return Err(OellError::Backend("images : aucun projecteur multimodal n'est chargé".into()));
+            }
+            // libmtmd décode JPEG, PNG, BMP et GIF ; le WebP exigerait ffmpeg (absent d'Android).
+            if req.images.iter().any(|b| sniff(b) == Some(ImageFormat::Webp)) {
+                return Err(OellError::InvalidArgument(
+                    "le WebP n'est pas pris en charge : convertir l'image en JPEG ou PNG".into(),
+                ));
+            }
+            self.ensure_vision()?; // rechargé ici s'il avait été libéré
+        }
         let params = GenParams {
             prompt: &req.prompt,
             max_new: req.max_new_tokens,
@@ -967,21 +1081,17 @@ impl Backend for LlamaBackend {
             suppress_thinking: self.opts.suppress_thinking,
             render_special: self.opts.render_special,
         };
-        let out = if req.images.is_empty() {
-            ctx.generate(&params, cancel, on_piece)?
-        } else {
-            let vision = self
-                .vision
-                .as_ref()
-                .ok_or_else(|| OellError::Backend("images : aucun projecteur multimodal n'est chargé".into()))?;
-            // libmtmd décode JPEG, PNG, BMP et GIF ; le WebP exigerait ffmpeg (absent d'Android).
-            if req.images.iter().any(|b| sniff(b) == Some(ImageFormat::Webp)) {
-                return Err(OellError::InvalidArgument(
-                    "le WebP n'est pas pris en charge : convertir l'image en JPEG ou PNG".into(),
-                ));
+        let result = match (self.ctx.as_mut(), self.vision.as_ref()) {
+            (Some(ctx), Some(vision)) if !req.images.is_empty() => {
+                ctx.generate_with_images(vision, &params, &req.images, cancel, on_piece)
             }
-            ctx.generate_with_images(vision, &params, &req.images, cancel, on_piece)?
+            (Some(ctx), _) => ctx.generate(&params, cancel, on_piece),
+            (None, _) => Err(OellError::Backend("aucun contexte".into())),
         };
+        if !req.images.is_empty() && self.opts.vision == VisionResidency::OnDemand {
+            self.unload_projector(); // succès ou échec : la mémoire du projecteur est rendue
+        }
+        let out = result?;
         let decoded = out.prompt_tokens.saturating_sub(out.reused_tokens);
         log::info!(
             "[oell] génération : prompt {} jetons (dont {} réutilisés) : {} décodés en {:.0} ms ({:.1} jetons/s) | {} jetons générés en {:.0} ms ({:.2} jetons/s) | arrêt : {:?}",
@@ -1061,6 +1171,11 @@ mod tests {
     fn utf8_incomplete_tail_becomes_a_replacement_char_at_the_end() {
         let e = "é".as_bytes();
         assert_eq!(feed(&[b"x", &e[..1]]), ("x".to_owned(), "\u{FFFD}".to_owned()));
+    }
+
+    #[test]
+    fn the_projector_is_loaded_on_demand_by_default() {
+        assert_eq!(LlamaOptions::default().vision, VisionResidency::OnDemand);
     }
 
     #[test]

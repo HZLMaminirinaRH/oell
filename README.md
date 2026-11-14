@@ -1,10 +1,61 @@
 # oell — moteur d'inférence GGUF multimodal adaptatif (Android)
 
-`oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne pas** et ne modifie **jamais** les poids : ce qui évolue, c'est la configuration d'inférence (contexte, threads,
-échantillonnage) en fonction des ressources mesurées de l'appareil.
+`oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la
+vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne pas** et ne modifie
+**jamais** les poids : ce qui évolue, c'est la configuration d'inférence (contexte, threads,
+échantillonnage, résidence du projecteur) en fonction des ressources mesurées de l'appareil.
 
-> **État (v0.2)** — Le cœur Rust (politique, contrôleur, garde-fous, JNI) est complet.
-> **Le backend llama.cpp n'est pas encore lié** : `default_backend()` renvoie `NotLinkedBackend`, qui échoue (`UnsupportedOperationException`).
+> **État au 13/11/2026 (fin de la session 1)** — Le cœur Rust et le backend llama.cpp (texte **et**
+> images) sont terminés et validés avec le vrai modèle sur téléphone (Termux). Reste : valider l'étape 3b
+> sur le téléphone, puis **tout le côté Android** (CI GitHub, compilation croisée, application).
+
+## Où en est-on
+
+| Étape | Contenu | État |
+|---|---|---|
+| 1 | Rangement du projet, dépôt GitHub, tests, contrôle mémoire avant chargement | ✅ |
+| 2a | Coquille C++ + llama.cpp épinglé, chargement par fd, tokenisation, diagnostic `probe` | ✅ validé (Gemma 4) |
+| — | Parité du gabarit Gemma 4 avec le vrai Jinja (test sur des rendus de référence) | ✅ |
+| 2b | Génération en flux, annulation, cache de préfixe, mesures, réglages de chargement | ✅ validé |
+| 2c | Backend branché dans `default_backend()`, donc dans le JNI | ✅ (jamais exécuté sous Android) |
+| 3 | Vision (libmtmd) avec le projecteur de Gemma 4 | ✅ validé (vrai projecteur) |
+| 3b | Projecteur chargé à la demande puis libéré | 🟡 codé et testé sur un mini-projecteur ; **à valider sur le téléphone** (`scripts/ab_residency.sh`) |
+| 4 | Android : CI GitHub, compilation croisée (NDK), projet Gradle/Kotlin, application | ⬜ préparation dans `docs/android-wip/` |
+
+Détail des décisions, difficultés et pièges : [`docs/SESSIONS.md`](docs/SESSIONS.md). Intégration de
+llama.cpp (version épinglée, options, tests, mesures) : [`docs/llama-backend.md`](docs/llama-backend.md).
+
+## Reprendre le travail (nouvelle session)
+
+1. Lire ce fichier, `docs/SESSIONS.md` et `docs/llama-backend.md`.
+2. Sous Termux (`pkg install rust clang cmake git`), avec la copie de llama.cpp au commit épinglé
+   (`third_party/LLAMA_CPP_COMMIT`) :
+
+```sh
+export LLAMA_CPP_DIR=$HOME/llama.cpp
+cargo test --locked                                          # 58 tests + 2 de parité, sans C++
+cargo build -j4 --release --features llama --example chat    # backend réel (quelques minutes la 1re fois)
+./target/release/examples/chat ~/models/gemma-4-E4B-it-Q3_K_M.gguf --prompt "Bonjour"
+```
+
+3. Sans vrai modèle (mini-modèle, mini-projecteur et image de test aléatoires) : voir « Tests sans vrai
+   modèle » dans `docs/llama-backend.md` (101 tests avec la feature `llama`).
+4. **Fin de chaque session** : mettre à jour ce README (tableau d'état, mesures) et `docs/SESSIONS.md`
+   (journal), puis `git add -A && git commit && git push`.
+
+Sorties longues sous Termux : toujours les rediriger vers un fichier (`> ~/x.txt 2>&1`) ; Termux peut être
+tué en cours de route.
+
+## Mesures réelles (téléphone, Gemma 4 E4B Q3_K_M, 4 cœurs performants, NEON + DOTPROD, sans i8mm)
+
+| Réglage de chargement | Chargement | RssAnon | Décodage | Défauts de page majeurs |
+|---|---|---|---|---|
+| `lazy auto` + repack (défaut de llama.cpp) | 7,5 s | 1067 Mo | 4,8–5,2 jetons/s | +814 |
+| **`lazy on`, sans repack (défaut d'oell)** | **0,9 s** | **304 Mo** | **5,3 jetons/s** | **0** |
+
+Le prompt avance à ≈ 10 jetons/s. Une image (projecteur F16, 990 Mo, +953 Mo de mémoire anonyme, chargé
+en 1,8 s) : image + prompt en 22,7 s (plafond 70 jetons), 30,3 s (140), 54,6 s (280) ; la lecture d'un
+document s'améliore avec le plafond (défaut : 280).
 
 ## Architecture
 
@@ -12,7 +63,7 @@
 Kotlin  GGUFEngine ──JNI──▶ lib.rs (registre de handles, exceptions typées, catch_unwind)
         StorageManager            │
                                   ▼
-                           model.rs  ModelContext ── orchestre ──▶ backend.rs  trait Backend  (← llama.cpp / libmtmd)
+                           model.rs  ModelContext ── orchestre ──▶ backend.rs  trait Backend  (← llama.cpp / libmtmd, via la coquille csrc/)
                               │  ├─ policy.rs     Policy · Limits · plan()   (contraintes + budget mémoire)
                               │  ├─ adaptive.rs   Controller                 (hystérésis, retour arrière)
                               │  ├─ device.rs     /proc, cgroup, RLIMIT_AS   (mesures à l'exécution)
@@ -48,7 +99,7 @@ lecture seule) ne sont chargés qu'une fois.
 Toute politique est **validée** (`Policy::validate`) avant d'atteindre le backend. Si le rebuild ou la
 génération suivante échoue, **retour arrière** sur la dernière politique éprouvée ; si le retour
 arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et refuse proprement.
-## Constat des réponses (« c-4096 + jinja »)
+## Contraintes sur les réponses (« c-4096 + jinja »)
 
 - Fenêtre bornée : `prompt + image(s) + génération ≤ n_ctx` ; génération ≤ `n_ctx / 2` ; l'historique est
   élagué par tours entiers (le message système et la dernière question sont toujours conservés).
@@ -56,11 +107,17 @@ arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et re
 - Les jetons de contrôle saisis par l'utilisateur (`<turn|>`, `<bos>`, `<__media__>`…) sont neutralisés.
 - Échantillonnage par défaut = fiche modèle : température 1,0 · top_p 0,95 · top_k 64.
 - Le raisonnement de Gemma 4 est désactivé par défaut (`Gemma4Template { thinking: false }`).
-## Backend llama.cpp (prochaine étape)
+## Écarts connus et feuille de route
 
-À implémenter derrière `trait Backend` (et à compiler avec le NDK : CMake, libc++ statique) :
-chargement des poids depuis le fd (`mmap`, `use_mlock = false`), `rebuild_context` = libérer/recréer le
-**seul** `llama_context`, `warmup` = décodage d'un token, `generate` en flux avec arrêt sur `<turn|>`,
-tokenizeur réel (`count_tokens`), gabarit du GGUF (`render_chat`), coût mémoire mesuré (`cost_model`),
-projecteur via libmtmd. Les noms d'API C bougent d'une version à l'autre : les vérifier contre l'en-tête
-de la version épinglée. Penser à épingler le commit de llama.cpp.
+- **Budget mémoire** (`Device::spendable_mb`) : il compte comme libérable la mémoire anonyme des poids (jusqu'à
+  770 Mo de repack) et les pages du modèle mappé ; à corriger avec une base mesurée après chargement.
+- **Modèle de coût du contexte** : le défaut (≈ 1 Go à 4096) est ≈ 4 fois trop pessimiste pour Gemma 4
+  (≈ 225 Mo mesurés) ; à remplacer par une mesure réelle (le projecteur, lui, pèse ≈ 950 Mo).
+- **Étape 4 (Android)** : CI GitHub avec les outils les plus récents (actions Node 24+, Rust stable récent,
+  JDK compatible AGP), compilation croisée `cargo-ndk` (arm64-v8a, `c++_static`,
+  `-march=armv8.2-a+dotprod+fp16`, alignement 16 Ko), contrôles du `.so`, projet Gradle/Kotlin, sélecteur de
+  fichiers (SAF), **copie du mmproj dans le stockage privé** (libmtmd charge par chemin), conversion
+  WebP → JPEG/PNG, `onTrimMemory` → libérer le projecteur, flux de texte vers l'interface, essais sur
+  appareil. Premières pièces : `docs/android-wip/`.
+- **Plus tard** : persistance de la KV du prompt système, projecteur « vision seule » ou Q8_0 (l'encodeur audio
+  est chargé inutilement), threads du prompt et du décodage séparés, audio.

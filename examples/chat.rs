@@ -10,6 +10,7 @@
 //!           --system TEXTE · --prompt TEXTE (répétable) · --raw (montre les jetons de contrôle) · -v
 //! Vision  : --mmproj FICHIER (projecteur multimodal) · --image FICHIER (JPEG ou PNG, joint au --prompt
 //!           suivant ; dans le REPL : /image FICHIER) · --image-tokens N (plafond par image, défaut 280)
+//!           --vision demand|resident (le projecteur est chargé à chaque image puis libéré, ou gardé ; défaut demand)
 //!
 //! Il passe par `ModelContext`, donc toute la chaîne est exercée : gabarit, neutralisation,
 //! ajustement du contexte, politique adaptative, contrôleur, retour arrière.
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use oell_core::device::Device;
-use oell_core::llama::{Lazy, LlamaBackend, LlamaOptions, LoadOptions};
+use oell_core::llama::{Lazy, LlamaBackend, LlamaOptions, LoadOptions, VisionResidency};
 use oell_core::model::ModelContext;
 use oell_core::template::{Message, Role};
 
@@ -60,6 +61,7 @@ struct Args {
     model: PathBuf,
     mmproj: Option<PathBuf>,
     image_tokens: u32,
+    vision: VisionResidency,
     ctx: u32,
     threads: u32,
     max_new: u32,
@@ -76,6 +78,7 @@ fn parse_args() -> Result<Args, String> {
         model: PathBuf::new(),
         mmproj: None,
         image_tokens: 280,
+        vision: VisionResidency::OnDemand,
         ctx: 0,
         threads: 0,
         max_new: 256,
@@ -120,6 +123,13 @@ fn parse_args() -> Result<Args, String> {
             "--mmproj" => a.mmproj = Some(PathBuf::from(it.next().ok_or("--mmproj attend un fichier")?)),
             "--image" => pending_image = Some(PathBuf::from(it.next().ok_or("--image attend un fichier")?)),
             "--image-tokens" => a.image_tokens = num(it.next(), "--image-tokens")?,
+            "--vision" => {
+                a.vision = match it.next().as_deref() {
+                    Some("demand") => VisionResidency::OnDemand,
+                    Some("resident") => VisionResidency::Resident,
+                    _ => return Err("--vision attend demand ou resident".into()),
+                }
+            }
             "--raw" => a.raw = true,
             "-v" => a.verbose = true,
             other if other.starts_with('-') => return Err(format!("option inconnue : {other}")),
@@ -130,7 +140,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     if !have_model {
-        return Err("usage : chat <modele.gguf> [--mmproj F] [--image F] [--image-tokens N] [--ctx N] [--threads N] [--max-new N] [--lazy on|auto|off] [--repack on|off] [--system T] [--prompt T]... [--raw] [-v]".into());
+        return Err("usage : chat <modele.gguf> [--mmproj F] [--image F] [--image-tokens N] [--vision demand|resident] [--ctx N] [--threads N] [--max-new N] [--lazy on|auto|off] [--repack on|off] [--system T] [--prompt T]... [--raw] [-v]".into());
     }
     Ok(a)
 }
@@ -217,6 +227,7 @@ fn main() -> ExitCode {
         suppress_thinking: !args.raw,
         render_special: args.raw,
         image_max_tokens: args.image_tokens,
+        vision: args.vision,
     };
 
     let d0 = Device::probe();
@@ -253,8 +264,12 @@ fn main() -> ExitCode {
         }
         let p = engine.policy();
         println!(
-            "[mesure] projecteur chargé : {:.1} s | plafond {} jetons par image | contexte {} · threads {}",
+            "[mesure] projecteur prêt : {:.1} s | {} | plafond {} jetons par image | contexte {} · threads {}",
             t1.elapsed().as_secs_f64(),
+            match args.vision {
+                VisionResidency::Resident => "gardé en mémoire",
+                VisionResidency::OnDemand => "libéré après chaque image",
+            },
             args.image_tokens,
             p.n_ctx,
             p.n_threads

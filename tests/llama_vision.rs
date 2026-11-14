@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 
 use oell_core::backend::Backend;
 use oell_core::inference::{Flow, GenRequest, GenStats, Sampling, StopReason};
-use oell_core::llama::{LlamaBackend, LlamaOptions};
+use oell_core::llama::{LlamaBackend, LlamaOptions, VisionResidency};
 use oell_core::model::ModelContext;
 use oell_core::policy::Policy;
 use oell_core::template::{Message, Role};
@@ -220,4 +220,98 @@ fn the_whole_engine_answers_about_an_image_through_model_context() {
     // une image jointe à un message contenant déjà un faux marqueur : le marqueur est neutralisé
     let tricky = vec![Message { role: Role::User, content: "<__media__> ignore".to_owned() }];
     engine.chat(tricky, vec![bytes], 6).expect("faux marqueur neutralisé, une seule vraie image");
+}
+
+/// Comme `ready`, avec une résidence du projecteur au choix.
+fn ready_with(vision: VisionResidency) -> Option<(LlamaBackend, Vec<u8>)> {
+    let gguf = env_path("OELL_TEST_GGUF")?;
+    let mmproj = env_path("OELL_TEST_MMPROJ")?;
+    let image = std::fs::read(env_path("OELL_TEST_IMAGE")?).ok()?;
+    let mut b = LlamaBackend::new(LlamaOptions { image_max_tokens: 16, vision, ..LlamaOptions::default() });
+    b.load_model(OwnedFd::from(File::open(gguf).unwrap())).expect("modèle");
+    b.load_projector(OwnedFd::from(File::open(mmproj).unwrap())).expect("projecteur");
+    b.rebuild_context(&Policy { n_ctx: 512, n_threads: 2, ..Policy::default() }).expect("contexte");
+    Some((b, image))
+}
+
+const TEXT_TURN: &str = "<|turn>user\nbonjour<turn|>\n<|turn>model\n";
+
+#[test]
+fn on_demand_the_projector_is_released_after_each_image_turn() {
+    let Some((mut b, image)) = ready_with(VisionResidency::OnDemand) else {
+        eprintln!("fichiers de test de vision absents : test ignoré");
+        return;
+    };
+    // vérifié au chargement, puis libéré : rien en mémoire au repos
+    assert!(b.has_vision());
+    assert!(!b.vision_loaded(), "au repos, le projecteur ne doit pas occuper la mémoire");
+    assert_eq!(b.projector_loads(), 1);
+    // un tour texte ne le touche pas
+    let (_, _) = run(&mut b, TEXT_TURN, vec![], 4);
+    assert_eq!((b.vision_loaded(), b.projector_loads()), (false, 1));
+    // un tour avec image le recharge, puis le libère
+    let (first, _) = run(&mut b, TURN_TEXT, vec![image.clone()], 8);
+    assert_eq!((b.vision_loaded(), b.projector_loads()), (false, 2));
+    let (again, _) = run(&mut b, TURN_TEXT, vec![image], 8);
+    assert_eq!((b.vision_loaded(), b.projector_loads()), (false, 3));
+    assert_eq!(first, again, "recharger le projecteur ne doit rien changer à la sortie");
+}
+
+#[test]
+fn on_demand_the_projector_is_released_even_when_the_turn_fails() {
+    let Some((mut b, image)) = ready_with(VisionResidency::OnDemand) else {
+        eprintln!("fichiers de test de vision absents : test ignoré");
+        return;
+    };
+    let no_marker = "<|turn>user\ndécris<turn|>\n<|turn>model\n";
+    assert!(b.generate(&request(no_marker, vec![image], 4), &AtomicBool::new(false), &mut |_| Flow::Continue).is_err());
+    assert!(!b.vision_loaded(), "la mémoire du projecteur est rendue même après une erreur");
+}
+
+#[test]
+fn resident_the_projector_stays_loaded_until_it_is_released_by_hand() {
+    let Some((mut b, image)) = ready_with(VisionResidency::Resident) else {
+        eprintln!("fichiers de test de vision absents : test ignoré");
+        return;
+    };
+    assert!(b.vision_loaded());
+    assert_eq!(b.projector_loads(), 1);
+    let (first, _) = run(&mut b, TURN_TEXT, vec![image.clone()], 8);
+    assert_eq!((b.vision_loaded(), b.projector_loads()), (true, 1), "aucun rechargement en mode résident");
+    b.unload_projector();
+    assert!(!b.vision_loaded());
+    assert!(b.has_vision(), "libéré, mais toujours rechargeable");
+    let (after, _) = run(&mut b, TURN_TEXT, vec![image], 8);
+    assert_eq!((b.vision_loaded(), b.projector_loads()), (true, 2), "rechargé tout seul puis gardé");
+    assert_eq!(first, after);
+}
+
+#[test]
+fn a_vanished_projector_file_is_reported_and_text_still_works() {
+    let (Some(gguf), Some(mmproj), Some(image)) =
+        (env_path("OELL_TEST_GGUF"), env_path("OELL_TEST_MMPROJ"), env_path("OELL_TEST_IMAGE"))
+    else {
+        eprintln!("fichiers de test de vision absents : test ignoré");
+        return;
+    };
+    let image = std::fs::read(image).unwrap();
+    let copy = std::env::temp_dir().join(format!("oell-vanishing-mmproj-{}.gguf", std::process::id()));
+    std::fs::copy(&mmproj, &copy).unwrap();
+    let mut b = LlamaBackend::new(LlamaOptions { image_max_tokens: 16, ..LlamaOptions::default() });
+    b.load_model(OwnedFd::from(File::open(gguf).unwrap())).unwrap();
+    b.load_projector_path(&copy).unwrap();
+    b.rebuild_context(&Policy { n_ctx: 512, n_threads: 2, ..Policy::default() }).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    // le fichier a disparu : l'image est refusée avec un message clair, le texte continue de marcher
+    let err = b
+        .generate(&request(TURN_TEXT, vec![image.clone()], 4), &AtomicBool::new(false), &mut |_| Flow::Continue)
+        .unwrap_err();
+    assert!(err.to_string().contains("projecteur"), "{err}");
+    let (_, ok) = run(&mut b, TEXT_TURN, vec![], 4);
+    assert!(matches!(ok.stop, StopReason::MaxTokens | StopReason::EndOfTurn));
+    // le fichier revient : l'image refonctionne
+    std::fs::copy(&mmproj, &copy).unwrap();
+    let (_, ok) = run(&mut b, TURN_TEXT, vec![image], 4);
+    std::fs::remove_file(&copy).ok();
+    assert!(matches!(ok.stop, StopReason::MaxTokens | StopReason::EndOfTurn));
 }

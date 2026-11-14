@@ -1,0 +1,103 @@
+// Contrôle du processeur avant de charger un modèle (préparatoire, étape 4). Extrait de src/llama.rs :
+// à remettre dans `src/llama.rs` (section avant « modèle ») et à appeler par `check_cpu()?;` au début de
+// `Model::load_with`. Ses tests (en dernier) vont dans `mod tests`. Il lit OELL_ARM_ARCH_BUILD, posée par la
+// version Android de build.rs (build.rs.avec-android).
+
+// ───────────────────────────── exigences du processeur ─────────────────────────────
+
+/// Instructions ARM sur lesquelles cette compilation est figée (voir `build.rs`, `OELL_ARM_ARCH`) ;
+/// vide pour un build natif ou hors ARM.
+const BUILT_FOR_ARM: &str = match option_env!("OELL_ARM_ARCH_BUILD") {
+    Some(s) => s,
+    None => "",
+};
+
+/// Fonctionnalités de `/proc/cpuinfo` qu'exige une chaîne `-march` donnée.
+fn required_cpu_features(arch: &str) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if arch.contains("+dotprod") {
+        v.push("asimddp");
+    }
+    if arch.contains("+fp16") {
+        v.push("asimdhp");
+    }
+    if arch.contains("+i8mm") {
+        v.push("i8mm");
+    }
+    v
+}
+
+/// Fonctionnalités exigées qui manquent sur au moins un cœur (texte de `/proc/cpuinfo`). Sans ligne
+/// `Features` (autre architecture, accès refusé), on ne peut pas conclure : rien n'est déclaré manquant.
+fn missing_cpu_features(cpuinfo: &str, required: &[&'static str]) -> Vec<&'static str> {
+    let mut missing: Vec<&'static str> = Vec::new();
+    for line in cpuinfo.lines().filter(|l| l.trim_start().starts_with("Features")) {
+        let have: Vec<&str> = line.split(':').nth(1).unwrap_or("").split_whitespace().collect();
+        for r in required {
+            if !have.contains(r) && !missing.contains(r) {
+                missing.push(r);
+            }
+        }
+    }
+    missing
+}
+
+/// Refuse proprement un processeur qui n'a pas les instructions pour lesquelles la bibliothèque a été
+/// compilée : sans ce contrôle, le premier calcul planterait par instruction illégale (SIGILL).
+fn check_cpu() -> Result<(), OellError> {
+    let required = required_cpu_features(BUILT_FOR_ARM);
+    if required.is_empty() {
+        return Ok(());
+    }
+    let Ok(info) = std::fs::read_to_string("/proc/cpuinfo") else { return Ok(()) };
+    let missing = missing_cpu_features(&info, &required);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(OellError::Backend(format!(
+        "ce processeur n'a pas les instructions ARM exigées par cette version ({BUILT_FOR_ARM}) : {} manquant(es)",
+        missing.join(", ")
+    )))
+}
+
+
+// ───── tests ─────
+    const PHONE: &str = "processor\t: 0\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\n\nprocessor\t: 1\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\n";
+
+    #[test]
+    fn arch_strings_map_to_cpuinfo_features() {
+        assert_eq!(required_cpu_features("armv8.2-a+dotprod+fp16"), ["asimddp", "asimdhp"]);
+        assert_eq!(required_cpu_features("armv8.6-a+i8mm+dotprod"), ["asimddp", "i8mm"]);
+        assert!(required_cpu_features("").is_empty());
+        assert!(required_cpu_features("armv8-a").is_empty());
+    }
+
+    #[test]
+    fn a_capable_phone_passes_the_cpu_check() {
+        assert!(missing_cpu_features(PHONE, &["asimddp", "asimdhp"]).is_empty());
+    }
+
+    #[test]
+    fn a_missing_feature_is_reported_once() {
+        let old = PHONE.replace(" asimddp", "");
+        assert_eq!(missing_cpu_features(&old, &["asimddp", "asimdhp"]), ["asimddp"]);
+    }
+
+    #[test]
+    fn one_weak_core_is_enough_to_refuse() {
+        let mixed = format!("{PHONE}\nprocessor\t: 2\nFeatures\t: fp asimd evtstrm\n");
+        assert_eq!(missing_cpu_features(&mixed, &["asimddp"]), ["asimddp"]);
+    }
+
+    #[test]
+    fn without_a_features_line_nothing_is_declared_missing() {
+        let x86 = "processor\t: 0\nflags\t\t: fpu vme sse sse2 avx\n";
+        assert!(missing_cpu_features(x86, &["asimddp"]).is_empty());
+        assert!(missing_cpu_features("", &["asimddp"]).is_empty());
+    }
+
+    #[test]
+    fn this_build_passes_its_own_cpu_check() {
+        assert!(check_cpu().is_ok());
+    }
+
