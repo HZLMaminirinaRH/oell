@@ -53,6 +53,65 @@ Voir le tableau du README et `docs/llama-backend.md` (réglages de chargement, i
 
 ### Ouvert pour la prochaine session
 1. Lancer `sh scripts/ab_residency.sh MODELE MMPROJ "IMAGE"` et valider 3b (mémoire au repos, coût du
-   rechargement, sortie identique).
-2. Corriger le budget mémoire et le modèle de coût (voir README).
+   rechargement, sortie identique) — **fait en session 2**.
+2. Corriger le budget mémoire et le modèle de coût (voir README) — **fait en session 2**.
 3. Étape 4 : voir `docs/android-wip/README.md` et la feuille de route du README.
+
+## Session 2 (15 novembre 2026)
+
+### Accompli
+- **3b validée sur téléphone** (`scripts/ab_residency.sh`, deux passages ; chiffres dans le README) : RssAnon
+  au repos 305 Mo en `demand` contre 1257 Mo en `resident` ; rechargement du projecteur 1,4–1,7 s par tour
+  avec image ; `demand` sans thrash (+0 à +44 défauts majeurs par tour), `resident` jusqu'à +92 372.
+- **Budget mémoire corrigé** (`src/device.rs`, `src/policy.rs`) : il n'ajoute plus toute la mémoire anonyme
+  du processus mais seulement ce que la reconstruction du contexte libère, et ne dépense plus les pages de
+  poids résidentes (`plancher = max(marge, RssFile)`). Avant, le budget annoncé décroissait quand la mémoire
+  réellement disponible augmentait (3953 / 3823 / 3701 Mo pour trois réglages de plus en plus sobres) ;
+  maintenant il les classe dans le bon ordre. Budgets affichés à mémoire disponible voisine : 2852 / 3247 Mo
+  avant (`resident` / `demand`), 1678 / 2167 Mo après.
+- **Modèle de coût du contexte** : `CostModel::gemma4_e4b()` (≈ 280 Mo à 4096 : 225 Mo mesurés + 25 %),
+  branché dans `cost_model()` de `src/llama.rs` ; `CostModel::default()` est inchangé (les autres tests
+  s'appuient dessus).
+- 7 tests de plus (2 dans `device.rs`, 5 dans `policy.rs`), dont des relevés réels (classement des trois
+  réglages de chargement, contexte conservé avec et sans projecteur) ; 4 d'entre eux échouent avec l'ancien
+  comportement. Vérifiés dans un banc d'essai isolé (Rust 1.75, fmt, clippy `-D warnings`) puis sur le
+  téléphone.
+
+### Difficultés rencontrées et solutions
+- **Premier A/B 3b sans aucune mesure** : « option inconnue : --vision » dans les deux modes. Cause :
+  l'exemple `chat` n'avait pas été recompilé avec `--features llama` après la mise à jour du code
+  (`cargo test --locked` ne reconstruit pas les exemples). Le script affichait « terminé » malgré les deux
+  échecs : à corriger (code retour ≠ 0, refuser un binaire plus ancien que `examples/chat.rs`).
+- **Sans le branchement du coût, le budget corrigé aurait dégradé `demand`** : avec le défaut d'≈ 1 Go et le
+  projecteur réservé (1200 Mo), 4096 exigeait 2224 Mo pour un budget de 2133 à 2352 Mo selon le relevé
+  (2e passage : marge de 52 à 128 Mo ; 1er passage : négative sur 3 relevés sur 4). Avec `gemma4_e4b()`, la
+  marge est d'≈ 800 Mo ; `permis 4096` à chaque tour en `demand`.
+- **Compilation sans `LLAMA_CPP_DIR`** : `build.rs` échoue (il cherche `third_party/llama.cpp`) alors que la
+  copie est dans `~/llama.cpp`. À passer à chaque commande cargo ; et n'enchaîner l'A/B qu'après `Finished`,
+  sinon il tourne sur l'ancien binaire.
+- **Comparaison de vitesse non concluante** : le 1er passage donnait `demand` plus rapide (thrash de
+  `resident`), le 2e `resident` légèrement plus rapide ; l'ordre (le cache de pages est froid pour le
+  premier mode) et la température faussent la comparaison. Ne retenir que la mémoire, le rechargement et
+  l'absence de thrash.
+- **Le thrash de `resident` n'est pas prédit par le budget** (2e passage : 763 défauts majeurs/s au tour 3
+  avec `permis 4096`) : c'est le rôle du contrôleur, qui exige deux observations de suite.
+
+### Mesures réelles
+Voir le tableau « Résidence du projecteur » du README et `docs/llama-backend.md`.
+
+### Pistes pour l'étape 4 (à valider)
+- **CI = machine de build** (APK en artefact, installable depuis le téléphone). D'après les notes de l'AGP
+  9.0.1 (janvier 2026, à revérifier si une version plus récente est sortie) : JDK 17 minimum, Gradle 9.1.0
+  minimum, NDK r28c par défaut, à fixer explicitement (même version pour `cargo-ndk`). Le JDK de Termux
+  n'impose rien à la CI (`setup-java` 17 ou 21).
+- **Contrôle CPU avant tout appel à ggml** : avec `-march=armv8.2-a+dotprod+fp16`, un CPU sans dotprod fait
+  un SIGILL que `catch_unwind` n'attrape pas (voir `docs/android-wip/controle-cpu.rs.txt`).
+- **SAF** : le modèle passe par descripteur (aucune copie de 3,78 Go) si le fd supporte mmap, sinon refus
+  clair ; le mmproj est copié dans `noBackupFilesDir` (écrit en `.part`, taille vérifiée contre la source,
+  puis renommé).
+- **`unload_projector()` depuis `onTrimMemory`** : à sérialiser avec une génération en cours (sinon
+  use-after-free) ; à vérifier dans `lib.rs`.
+
+### Ouvert pour la prochaine session
+1. Durcir `scripts/ab_residency.sh` (code retour, binaire à jour) et alterner l'ordre des modes.
+2. Étape 4 : voir les pistes ci-dessus, `docs/android-wip/README.md` et la feuille de route du README.

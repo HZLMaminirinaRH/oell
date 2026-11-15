@@ -1,6 +1,6 @@
 # Backend llama.cpp — notes d'intégration
 
-État : **étape 3b** — texte et images. Le backend gère le contexte, le flux, l'annulation, la réutilisation
+État : **étape 3b validée sur téléphone** — texte et images. Le backend gère le contexte, le flux, l'annulation, la réutilisation
 du préfixe de la KV, les mesures et, avec un projecteur multimodal (mmproj), les images (libmtmd), le
 projecteur étant chargé à la demande puis libéré. Il est branché dans `default_backend()`, donc dans la
 couche JNI quand la feature `llama` est active. Prochaine étape : projet Android et CI (voir le README et
@@ -29,6 +29,11 @@ cargo build --release --features llama
 
 Prérequis : `cmake`, un compilateur C/C++ (clang sous Termux). La première compilation de llama.cpp
 prend plusieurs minutes ; elle est ensuite réutilisée tant que ni `csrc/` ni le commit ne changent.
+
+Sous Termux, sauf export dans `~/.bashrc`, `LLAMA_CPP_DIR` n'existe pas dans une nouvelle session : sans lui,
+`build.rs` échoue (il cherche `third_party/llama.cpp`). Le passer à chaque commande
+(`LLAMA_CPP_DIR=$HOME/llama.cpp cargo …`) et n'enchaîner un test ou un A/B qu'après `Finished`, sinon ils
+tournent sur l'ancien binaire.
 
 | Variable | Rôle | Défaut |
 |---|---|---|
@@ -132,7 +137,7 @@ Ce qu'il faut savoir :
   suivant aussi (la KV ne se décrit plus par une suite de jetons). Seules les images du dernier message
   sont envoyées au modèle.
 - **Mémoire et résidence** : le projecteur est lu en entier en mémoire anonyme (≈ sa taille, 953 Mo mesurés)
-  tant qu'il est chargé, et il se recharge en ≈ 2 s. `VisionResidency::OnDemand` (défaut) le charge pour
+  tant qu'il est chargé, et il se recharge en ≈ 1,5 s (1,4–1,7 s mesurés). `VisionResidency::OnDemand` (défaut) le charge pour
   chaque tour avec image et le libère juste après (succès ou échec) ; `Resident` le garde. Le backend
   garde le descripteur (ou le chemin) du mmproj pour pouvoir le recharger ; `unload_projector()` le libère
   à la main (à brancher sur `onTrimMemory` côté Android). `chat --vision demand|resident` et
@@ -144,6 +149,31 @@ Ce qu'il faut savoir :
   l'application (≈ 1 Go, une seule fois) puis transmettre le descripteur de la copie.
 - Le même projecteur contient aussi l'encodeur audio de Gemma 4 : de la voix en entrée serait possible
   plus tard.
+
+### Résidence du projecteur : mesures (étape 3b)
+
+`scripts/ab_residency.sh`, contexte 4096, une image puis une question sans image puis la même image ; les
+trois valeurs d'une cellule sont celles des tours 1, 2 et 3.
+
+| Passage | Mode | Budget annoncé | RssAnon : projecteur prêt → fin des tours | MemAvailable (fin des tours) | Défauts majeurs par tour | Prompt (jetons/s) | Chargement du projecteur |
+|---|---|---|---|---|---|---|---|
+| 1 (ancien budget) | `resident` | 2852 Mo | 1257 → 45 / 33 / 578 Mo | 3571 / 3390 / 3159 | +5 431 / +65 540 / +92 372 | 4,7 / 4,8 / 6,9 | 1,8 s, une fois |
+| 1 | `demand` | 3247 Mo | 305 → 346 / 348 / 279 Mo | 4247 / 4109 / 4220 | +44 / +0 / +21 | 6,3 / 7,1 / 6,3 | 2,1 s (contrôle), puis 1,7 s et 1,4 s |
+| 2 (budget corrigé) | `resident` | 1678 Mo | 1257 → 1290 / 1151 / 1158 Mo | 3260 / 3308 / 3204 | +74 / +1 392 / +40 891 | 6,1 / 6,4 / 5,5 | 1,9 s, une fois |
+| 2 | `demand` | 2167 Mo | 305 → 346 / 348 / 348 Mo | 4330 / 4296 / 4253 | +14 / +0 / +0 | 5,4 / 6,2 / 5,3 | 2,1 s (contrôle), puis 1,5 s et 1,5 s |
+
+- **Mémoire** : `demand` économise 952 Mo de mémoire anonyme au repos et laisse 0,7 à 1,1 Go de
+  `MemAvailable` en plus ; le coût est un rechargement d'≈ 1,5 s par tour avec image.
+- **Thrash** : `resident` en subit (1er passage : contexte réduit à 3072 par le contrôleur au tour 3 ; 2e
+  passage : 763 défauts majeurs/s au tour 3, sans réaction car une seule observation) ; `demand` jamais.
+- **Planificateur** : avec le budget corrigé et `gemma4_e4b()`, `permis 4096` à chaque tour dans les deux
+  modes au 2e passage.
+- **Vitesse** : aucun gagnant net, le classement s'inverse d'un passage à l'autre (état de la mémoire,
+  température ; `resident` passe en premier, donc sur un cache de pages froid : chargement 2,8–3,9 s contre
+  1,1–1,2 s).
+- **Sortie identique** : non vérifiable (échantillonnage aléatoire). Le prompt compte 201 jetons au tour 1
+  dans les quatre séries, et les écarts des tours suivants (118/122 et 276/278 au 1er passage, 120/127 et
+  276/283 au 2e) valent exactement l'écart de longueur des réponses précédentes.
 
 ## Tests sans vrai modèle
 
@@ -211,12 +241,16 @@ par ce gabarit (les images passent par les marqueurs de libmtmd, voir l'étape v
 - **Repack des poids** (`use_extra_bufts`, activé par défaut) : accélère le CPU mais peut copier
   les poids en mémoire anonyme au lieu de les laisser mappés (donc réclamables). Le diagnostic
   affiche RssAnon / RssFile après chargement ; à mesurer avant de décider.
-- **Budget mémoire** (`Device::spendable_mb`) : il ajoute à `MemAvailable` toute la mémoire anonyme
-  du processus, y compris celle des poids (jusqu'à 770 Mo de copie de repack) qu'une reconstruction
-  du contexte ne libère pas ; le budget annoncé (3953 / 3823 / 3701 Mo selon le réglage) décroît alors
-  que la mémoire réellement disponible augmente. Et `MemAvailable` compte les pages du modèle mappé,
-  que le noyau peut évincer au détriment de notre propre vitesse. À corriger avec une base mesurée
-  après chargement.
-- **Coût du contexte** : le modèle par défaut (512 Mo fixes + 128 Kio/jeton ≈ 1 Go à 4096) est ≈ 4 fois
-  trop pessimiste pour Gemma 4 (≈ 225 Mo mesurés) ; à remplacer par une mesure réelle. Conséquence : à
-  4096, la mémoire n'est pas le facteur limitant, la vitesse du prompt l'est.
+- **Budget mémoire** (`Device::spendable_after_release_mb`, corrigé le 15/11/2026) :
+  `MemAvailable + libéré − max(marge, RssFile)`, où `libéré = min(RssAnon, coût du plus grand contexte +
+  projecteur réservé)`. L'ancien calcul ajoutait toute la mémoire anonyme du processus (copies de repack
+  comprises, qu'une reconstruction du contexte ne libère pas) et comptait les pages du modèle mappé comme
+  dépensables : le budget annoncé (3953 / 3823 / 3701 Mo selon le réglage) décroissait alors que la mémoire
+  réellement disponible augmentait. Limites : `libéré` est une borne (le backend devrait fournir la mémoire
+  exacte du contexte) ; sous pression le noyau sort la mémoire anonyme de la RAM (RssAnon à 45 Mo observé) ;
+  le thrash de `resident` n'est pas prédit par le budget, seul le contrôleur le voit.
+- **Coût du contexte** : `CostModel::gemma4_e4b()` (96 Mo + 46 Kio/jeton ≈ 280 Mo à 4096, soit 225 Mo mesurés
+  + 25 %) est branché dans `cost_model()`. `CostModel::default()` (512 Mo + 128 Kio/jeton ≈ 1 Go à 4096, ≈ 4
+  fois trop pessimiste pour Gemma 4) ne sert plus qu'aux backends sans mesure et aux tests. Un seul point
+  est mesuré : la répartition fixe/pente est une hypothèse prudente, à affiner par un ajustement sur deux
+  mesures (1024 et 4096). À 4096, la mémoire n'est pas le facteur limitant, la vitesse du prompt l'est.

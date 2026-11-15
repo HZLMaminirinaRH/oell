@@ -1022,6 +1022,9 @@ fn rate(tokens: u32, ms: f64) -> f64 {
 }
 
 impl Backend for LlamaBackend {
+    fn cost_model(&self) -> Option<crate::policy::CostModel> {
+        Some(crate::policy::CostModel::gemma4_e4b())
+    }
     fn load_model(&mut self, fd: OwnedFd) -> Result<(), OellError> {
         if self.model.is_some() {
             return Err(OellError::Backend("un modèle est déjà chargé".into()));

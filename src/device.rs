@@ -11,9 +11,11 @@ pub struct Device {
     pub mem_total_mb: u64,
     /// `MemAvailable` : mémoire récupérable sans swap (cache de pages inclus, en partie).
     pub mem_available_mb: u64,
-    /// Mémoire anonyme du processus (KV cache, buffers de calcul…) — `RssAnon`.
+    /// Mémoire anonyme du processus — `RssAnon` : KV cache et buffers de calcul, mais aussi le projecteur
+    /// mmproj chargé et d'éventuelles copies de poids (repack), qu'une reconstruction du contexte ne libère pas.
     pub proc_anon_mb: u64,
-    /// Pages de fichier mappées du processus (poids mmap) — `RssFile`. Réclamables par le noyau.
+    /// Pages de fichier mappées du processus (poids mmap) — `RssFile`. Réclamables par le noyau, et donc
+    /// comptées dans `MemAvailable` : voir `available_floor_mb`.
     pub proc_file_mb: u64,
     /// Défauts de page majeurs cumulés du processus : signal de « thrash » quand les poids mmap
     /// ne tiennent plus en RAM.
@@ -51,18 +53,37 @@ impl Device {
         (self.mem_total_mb / 8).max(512)
     }
 
-    /// Mémoire que le moteur peut dépenser en allocations anonymes, marge de sécurité déduite.
-    /// On rajoute notre propre mémoire anonyme : recréer le contexte la libère d'abord.
+    /// Plancher de mémoire « disponible » à conserver **après** nos allocations : le plus grand de la marge
+    /// de sécurité et de nos propres pages de poids résidentes (`RssFile`). `MemAvailable` compte ces pages
+    /// comme récupérables ; si nos allocations les chassent, les poids sont relus depuis le stockage à chaque
+    /// jeton (thrash du mmap).
+    pub fn available_floor_mb(&self) -> u64 {
+        self.safety_margin_mb().max(self.proc_file_mb)
+    }
+
+    /// Mémoire qu'on peut allouer **en plus** de ce que le processus occupe déjà (rien n'est libéré).
     pub fn spendable_mb(&self) -> u64 {
-        let own = self.proc_anon_mb;
-        let mut budget = self.mem_available_mb + own;
+        self.spendable_after_release_mb(0)
+    }
+
+    /// Mémoire que le moteur peut dépenser en allocations anonymes une fois libérés `release_mb` Mo
+    /// (typiquement l'ancien contexte, que la reconstruction libère avant d'allouer le nouveau).
+    ///
+    /// - physique : `MemAvailable + release − max(marge, RssFile)` ;
+    /// - cgroup et `RLIMIT_AS` : marge restante + `release`, moins la marge de sécurité.
+    ///
+    /// N'ajouter que ce qui revient réellement : les poids (mmap, copies de repack) restent en place, donc
+    /// compter toute la mémoire anonyme promettrait une mémoire qui ne reviendra pas.
+    pub fn spendable_after_release_mb(&self, release_mb: u64) -> u64 {
+        let margin = self.safety_margin_mb();
+        let mut budget = self.mem_available_mb.saturating_add(release_mb).saturating_sub(self.available_floor_mb());
         if let Some(c) = self.cgroup_headroom_mb {
-            budget = budget.min(c + own);
+            budget = budget.min(c.saturating_add(release_mb).saturating_sub(margin));
         }
         if let Some(r) = self.rlimit_headroom_mb {
-            budget = budget.min(r + own);
+            budget = budget.min(r.saturating_add(release_mb).saturating_sub(margin));
         }
-        budget.saturating_sub(self.safety_margin_mb())
+        budget
     }
 }
 
@@ -210,11 +231,60 @@ mod tests {
     fn spendable_respects_caps_and_margin() {
         let d = Device { mem_total_mb: 4000, mem_available_mb: 2000, proc_anon_mb: 300, ..Default::default() };
         assert_eq!(d.safety_margin_mb(), 512);
-        assert_eq!(d.spendable_mb(), 2000 + 300 - 512);
+        // rien n'est libéré : seul le disponible compte, la mémoire anonyme du processus n'est pas rajoutée
+        assert_eq!(d.spendable_mb(), 2000 - 512);
+        // 300 Mo libérés (ancien contexte) : ils s'ajoutent au disponible
+        assert_eq!(d.spendable_after_release_mb(300), 2000 + 300 - 512);
         let capped = Device { cgroup_headroom_mb: Some(1000), ..d.clone() };
-        assert_eq!(capped.spendable_mb(), 1000 + 300 - 512);
+        assert_eq!(capped.spendable_after_release_mb(300), 1000 + 300 - 512);
+        let limited = Device { rlimit_headroom_mb: Some(900), ..d.clone() };
+        assert_eq!(limited.spendable_after_release_mb(300), 900 + 300 - 512);
         let big = Device { mem_total_mb: 16000, mem_available_mb: 4000, ..Default::default() };
         assert_eq!(big.safety_margin_mb(), 2000);
+    }
+
+    #[test]
+    fn own_weight_pages_are_not_spendable() {
+        // ≈ 7,5 Go de RAM, poids mappés : 2324 Mo résidents, que le noyau compte comme « disponibles »
+        let d = phone(4316, 2324);
+        assert_eq!(d.safety_margin_mb(), 937);
+        assert_eq!(d.available_floor_mb(), 2324);
+        assert_eq!(d.spendable_mb(), 4316 - 2324);
+        // peu de pages de poids résidentes : la marge de sécurité reprend la main
+        let few = Device { proc_file_mb: 100, ..d.clone() };
+        assert_eq!(few.available_floor_mb(), 937);
+        assert_eq!(few.spendable_mb(), 4316 - 937);
+        // les poids ne tiennent pas à côté du reste : rien à dépenser, sans dépassement arithmétique
+        let tight = Device { mem_available_mb: 1827, ..d };
+        assert_eq!(tight.spendable_mb(), 0);
+    }
+
+    /// Téléphone d'≈ 7,5 Go de RAM (marge de sécurité : 937 Mo).
+    fn phone(avail: u64, file: u64) -> Device {
+        Device { mem_total_mb: 7500, mem_available_mb: avail, proc_file_mb: file, ..Default::default() }
+    }
+
+    #[test]
+    fn budget_grows_with_available_memory_and_shrinks_with_resident_weights() {
+        // L'ancien budget (MemAvailable + RssAnon − marge) décroissait quand la mémoire disponible augmentait.
+        for file in [0, 600, 2324, 3762] {
+            for release in [0, 280, 1000] {
+                let mut previous = 0;
+                for avail in (0..=8000).step_by(250) {
+                    let now = phone(avail, file).spendable_after_release_mb(release);
+                    assert!(now >= previous, "avail={avail} file={file} release={release}");
+                    previous = now;
+                }
+            }
+        }
+        for avail in [1000, 4000] {
+            let mut previous = u64::MAX;
+            for file in (0..=4000).step_by(250) {
+                let now = phone(avail, file).spendable_mb();
+                assert!(now <= previous, "avail={avail} file={file}");
+                previous = now;
+            }
+        }
     }
 
     #[test]

@@ -138,6 +138,15 @@ impl CostModel {
     pub fn anon_mb(&self, n_ctx: u32) -> u64 {
         (self.fixed_bytes + self.kv_bytes_per_token * n_ctx as u64).div_ceil(MB)
     }
+
+    /// Gemma 4 E4B (cache KV en f16, micro-lot de 512) : ≈ 225 Mo anonymes mesurés à `n_ctx` = 4096 sur
+    /// téléphone (`docs/llama-backend.md`). Ce coût dépend du modèle et de `n_ctx`, pas de l'appareil.
+    /// Seul ce point est mesuré : la répartition entre tampons fixes (96 Mo) et part proportionnelle est une
+    /// hypothèse prudente, et le total est majoré de 25 % (≈ 280 Mo à 4096). Un modèle ajusté sur deux
+    /// mesures (par exemple 1024 et 4096) la remplacera.
+    pub fn gemma4_e4b() -> Self {
+        Self { kv_bytes_per_token: 46 * 1024, fixed_bytes: 96 * MB }
+    }
 }
 
 pub struct PlanInput<'a> {
@@ -151,21 +160,30 @@ pub struct PlanInput<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Planned {
     pub policy: Policy,
+    /// Mémoire anonyme dépensable (Mo) pour le contexte et le projecteur, une fois l'ancien contexte libéré.
     pub budget_mb: u64,
     /// `true` si même le plus petit cran ne tient pas dans le budget (on démarre quand même :
     /// les poids sont en mmap ; le contrôleur surveille ensuite le thrash).
     pub degraded: bool,
 }
 
-/// Choisit le plus grand cran de contexte ≤ `ceiling.n_ctx` qui tient dans le budget courant.
-/// Refuse (erreur) si la mémoire disponible est sous la marge de sécurité.
+/// Mémoire anonyme que la reconstruction du contexte libère avant d'allouer le nouveau : au plus le coût du
+/// plus grand contexte possible (plus le projecteur, quand il est réservé), et jamais plus que `RssAnon`.
+/// Les poids (mmap, copies de repack) ne reviennent pas : ils ne sont pas comptés.
+fn released_on_rebuild_mb(input: &PlanInput, ceiling: &Policy) -> u64 {
+    let biggest = input.limits.at_most(ceiling.n_ctx);
+    input.device.proc_anon_mb.min(input.cost.anon_mb(biggest) + input.vision_mb)
+}
+
+/// Choisit le plus grand cran de contexte ≤ `ceiling.n_ctx` qui tient dans le budget courant
+/// (`Device::spendable_after_release_mb`). Refuse (erreur) si la mémoire disponible est sous la marge.
 pub fn plan(input: &PlanInput, ceiling: &Policy) -> Result<Planned, OellError> {
     let d = input.device;
     let margin = d.safety_margin_mb();
     if d.mem_available_mb < margin {
         return Err(OellError::InsufficientMemory { available_mb: d.mem_available_mb, required_mb: margin });
     }
-    let budget = d.spendable_mb();
+    let budget = d.spendable_after_release_mb(released_on_rebuild_mb(input, ceiling));
     let mut policy = ceiling.clone();
     policy.n_threads = ceiling.n_threads.min(d.perf_cores.max(1)).min(input.limits.threads_max).max(1);
 
@@ -261,5 +279,70 @@ mod tests {
         let l = Limits::for_device(&dev(0));
         let p = plan(&input(&dev(3000), &l, 0), &Policy { n_threads: 8, ..Policy::default() }).unwrap();
         assert_eq!(p.policy.n_threads, 4);
+    }
+
+    /// Mesures réelles (`docs/llama-backend.md`, téléphone d'≈ 7,5 Go, contexte 4096) : MemAvailable, RssAnon, RssFile.
+    fn measured(avail: u64, anon: u64, file: u64) -> Device {
+        Device {
+            mem_total_mb: 7500,
+            mem_available_mb: avail,
+            proc_anon_mb: anon,
+            proc_file_mb: file,
+            logical_cores: 8,
+            perf_cores: 4,
+            ..Default::default()
+        }
+    }
+
+    fn planned(d: &Device, vision_mb: u64) -> Planned {
+        let l = Limits::for_device(d);
+        let input = PlanInput { device: d, limits: &l, cost: CostModel::gemma4_e4b(), vision_mb };
+        plan(&input, &Policy::default()).unwrap()
+    }
+
+    #[test]
+    fn budget_ranks_the_measured_load_settings_in_the_right_order() {
+        // L'ancien calcul (MemAvailable + RssAnon − marge) annonçait 3953, 3823 puis 3701 Mo : l'ordre inverse.
+        let auto_repack = planned(&measured(3824, 1067, 3762), 0).budget_mb;
+        let on_repack = planned(&measured(3689, 1074, 2337), 0).budget_mb;
+        let on_no_repack = planned(&measured(4316, 304, 2324), 0).budget_mb; // réglage retenu
+        assert!(on_no_repack > on_repack && on_repack > auto_repack, "{on_no_repack} {on_repack} {auto_repack}");
+    }
+
+    #[test]
+    fn retained_setting_keeps_the_full_context_with_and_without_vision() {
+        let d = measured(4316, 304, 2324);
+        // projecteur F16 : 944 Mo de fichier + 256 Mo de prudence réservés par `attach_vision`
+        for vision_mb in [0, 1200] {
+            let p = planned(&d, vision_mb);
+            assert_eq!((p.policy.n_ctx, p.degraded), (4096, false), "vision_mb={vision_mb}");
+        }
+    }
+
+    #[test]
+    fn weights_copies_are_not_counted_as_released() {
+        // 1 Go de mémoire anonyme dont l'essentiel est du poids : seul le coût du contexte revient
+        let d = Device { mem_available_mb: 1000, proc_anon_mb: 1000, ..dev(0) };
+        assert_eq!(planned(&d, 0).budget_mb, 1000 + CostModel::gemma4_e4b().anon_mb(4096) - 512);
+        // projecteur réservé : on ignore s'il est chargé, il peut donc faire partie de RssAnon
+        assert_eq!(planned(&d, 1200).budget_mb, 1000 + 1000 - 512);
+    }
+
+    #[test]
+    fn weights_that_do_not_fit_degrade_instead_of_overflowing() {
+        // ≈ 4 Go de RAM : les poids résidents dépassent ce que le noyau annonce comme disponible
+        let d = Device { mem_total_mb: 3778, mem_available_mb: 1827, proc_file_mb: 2324, ..dev(0) };
+        let p = planned(&d, 0);
+        assert_eq!((p.budget_mb, p.policy.n_ctx, p.degraded), (0, 1024, true));
+    }
+
+    #[test]
+    fn measured_cost_model_matches_the_phone_measurement() {
+        let m = CostModel::gemma4_e4b();
+        // ≈ 225 Mo mesurés à 4096 : le modèle reste au-dessus (marge) mais loin du Go de l'ancien défaut
+        assert!((225..=300).contains(&m.anon_mb(4096)), "{}", m.anon_mb(4096));
+        assert!(CostModel::default().anon_mb(4096) >= 1000);
+        let ladder = Limits::for_device(&dev(0)).ctx_ladder; // du plus grand au plus petit
+        assert!(ladder.windows(2).all(|w| m.anon_mb(w[0]) > m.anon_mb(w[1])));
     }
 }
