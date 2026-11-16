@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  OELL_GGML_NATIVE: "0"
+  NDK_VERSION: "28.2.13676358"   # NDK r28c : version par défaut de l'AGP 9.x
+  GRADLE_VERSION: "9.5.0"        # minimum de l'AGP 9.3
+  JAVA_VERSION: "21"             # l'AGP exige 17 minimum ; 21 évite un plantage de lint de l'AGP 9.3 sous JDK 17
+
+jobs:
+  # ── Rapide : formatage, clippy, tests (sans C++), sur stable et sur la version minimale supportée ──
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [stable, "1.75.0"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+        if: matrix.toolchain == 'stable'   # le formatage ne se contrôle qu'une fois
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  # ── Backend réel : llama.cpp épinglé, tests avec la feature llama ──
+  rust-llama:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OELL_CMAKE_ARGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: ccache
+        run: sudo apt-get install -y --no-install-recommends ccache
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-llama-${{ hashFiles('third_party/LLAMA_CPP_COMMIT', 'csrc/**', 'build.rs') }}
+          restore-keys: ccache-llama-
+      - name: llama.cpp au commit épinglé
+        run: sh scripts/fetch-llama.sh
+      - name: Dépendances Python des tests de parité
+        run: pip install ./third_party/llama.cpp/gguf-py numpy
+      - run: cargo test --locked --features llama
+
+  # ── Android : bibliothèque native (cargo-ndk) puis APK debug (Gradle) ──
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: write   # publication de l'APK dans la pré-version « dev » (étape finale)
+    env:
+      OELL_CXX_STDLIB: c++_static
+      OELL_CMAKE_ARGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      CCACHE_COMPILERCHECK: "%compiler% -v"
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_MAXSIZE: 500M
+      # Segments alignés sur 16 Kio (obligatoire pour les applications visant Android 15+)
+      RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: ccache
+        run: sudo apt-get install -y --no-install-recommends ccache
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-android-${{ hashFiles('third_party/LLAMA_CPP_COMMIT', 'csrc/**', 'build.rs') }}
+          restore-keys: ccache-android-
+
+      - name: SDK Android (licences) et NDK r28c
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: llama.cpp au commit épinglé
+        run: sh scripts/fetch-llama.sh
+
+      - name: Compiler liboell_core.so (arm64-v8a, API 30)
+        run: cargo ndk -t arm64-v8a -p 30 -o android/app/src/main/jniLibs build --release --locked --features llama
+
+      - name: Contrôles de la bibliothèque (JNI, dépendances, alignement 16 Kio)
+        run: sh scripts/check-android-lib.sh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
+
+      - name: Journaux CMake (en cas d'échec)
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cmake-logs
+          path: |
+            target/**/CMakeFiles/CMakeError.log
+            target/**/CMakeFiles/CMakeOutput.log
+          if-no-files-found: ignore
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      # Clé de signature debug stable : sans elle, chaque APK a une signature différente et Android refuse
+      # de l'installer par-dessus le précédent (il faudrait désinstaller, donc perdre les données).
+      - name: Clé de signature debug
+        env:
+          KEYSTORE_B64: ${{ secrets.OELL_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            printf '%s' "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Clé de debug restaurée depuis le secret."
+          else
+            echo "::warning::Secret OELL_DEBUG_KEYSTORE_B64 absent : clé de debug éphémère (l'APK ne se mettra pas à jour par-dessus le précédent)."
+          fi
+
+      - name: Tests unitaires Kotlin et APK debug
+        working-directory: android
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: oell-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # Lien direct vers l'APK, installable depuis le téléphone : pré-version « dev » remplacée à chaque push sur main.
+      - name: Publier l'APK (pré-version « dev »)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk oell-debug.apk
+          gh release delete dev --cleanup-tag --yes || true
+          gh release create dev oell-debug.apk --prerelease --title "OELL dev (APK debug)" --notes "Build ${GITHUB_SHA::7} du $(date -u +%F)"

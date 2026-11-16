@@ -31,8 +31,11 @@ class StorageManager(context: Context) {
     private val resolver = context.applicationContext.contentResolver
 
     /** Ajoute une session au journal [fileName] (créé au besoin) ; renvoie l'Uri du fichier. */
-    suspend fun exportConversationLog(conversation: String, fileName: String = DEFAULT_LOG_FILE): Result<Uri> =
-        appendToDownloads(fileName, "--- SESSION CONVERSATION [${now()}] ---\n$conversation\n\n")
+    suspend fun exportConversationLog(conversation: String, fileName: String = DEFAULT_LOG_FILE): Result<Uri> {
+        val words = TextStats.countWords(conversation)
+        val header = "--- SESSION CONVERSATION [${now()}] · $words mots, ${TextStats.pagesLabel(words)} A4 ---"
+        return appendToDownloads(fileName, "$header\n$conversation\n\n")
+    }
 
     suspend fun exportVisionResultLog(imagePrompt: String, analysisResult: String): Result<Uri> =
         appendToDownloads(

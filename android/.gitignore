@@ -1,0 +1,7 @@
+.gradle/
+build/
+app/build/
+local.properties
+# La bibliothèque native est produite par la CI (cargo-ndk), pas versionnée :
+app/src/main/jniLibs/
+*.keystore
