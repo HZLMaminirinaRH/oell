@@ -30,7 +30,7 @@ jobs:
       matrix:
         toolchain: [stable, "1.75.0"]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
@@ -48,15 +48,15 @@ jobs:
     env:
       OELL_CMAKE_ARGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: ccache
         run: sudo apt-get install -y --no-install-recommends ccache
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-llama-${{ hashFiles('third_party/LLAMA_CPP_COMMIT', 'csrc/**', 'build.rs') }}
@@ -74,6 +74,7 @@ jobs:
     permissions:
       contents: write   # publication de l'APK dans la pré-version « dev » (étape finale)
     env:
+      CARGO_NDK_PLATFORM: "30"   # niveau d'API (Android 11) ; -p désigne le paquet cargo depuis cargo-ndk 4
       OELL_CXX_STDLIB: c++_static
       OELL_CMAKE_ARGS: -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       CCACHE_COMPILERCHECK: "%compiler% -v"
@@ -82,7 +83,7 @@ jobs:
       # Segments alignés sur 16 Kio (obligatoire pour les applications visant Android 15+)
       RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -92,7 +93,7 @@ jobs:
           tool: cargo-ndk
       - name: ccache
         run: sudo apt-get install -y --no-install-recommends ccache
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-android-${{ hashFiles('third_party/LLAMA_CPP_COMMIT', 'csrc/**', 'build.rs') }}
@@ -103,20 +104,25 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          NDK="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          # L'image du runner définit ANDROID_NDK_ROOT et ANDROID_NDK sur r27 : on aligne tous les noms sur r28c,
+          # sinon cargo-ndk et CMake pourraient utiliser deux NDK différents.
+          for v in ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK ANDROID_NDK_LATEST_HOME; do
+            echo "$v=$NDK" >> "$GITHUB_ENV"
+          done
 
       - name: llama.cpp au commit épinglé
         run: sh scripts/fetch-llama.sh
 
-      - name: Compiler liboell_core.so (arm64-v8a, API 30)
-        run: cargo ndk -t arm64-v8a -p 30 -o android/app/src/main/jniLibs build --release --locked --features llama
+      - name: Compiler liboell_core.so (arm64-v8a, API 30 via CARGO_NDK_PLATFORM)
+        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --locked --features llama
 
       - name: Contrôles de la bibliothèque (JNI, dépendances, alignement 16 Kio)
         run: sh scripts/check-android-lib.sh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
 
       - name: Journaux CMake (en cas d'échec)
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: cmake-logs
           path: |
@@ -124,13 +130,14 @@ jobs:
             target/**/CMakeFiles/CMakeOutput.log
           if-no-files-found: ignore
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-provider: basic   # 100 % libre (MIT) ; le fournisseur « enhanced » est propriétaire
 
       # Clé de signature debug stable : sans elle, chaque APK a une signature différente et Android refuse
       # de l'installer par-dessus le précédent (il faudrait désinstaller, donc perdre les données).
@@ -150,10 +157,10 @@ jobs:
         working-directory: android
         run: gradle --no-daemon testDebugUnitTest assembleDebug
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
-          name: oell-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          archive: false   # un seul fichier, sans zip : l'artefact porte le nom app-debug.apk
           if-no-files-found: error
           retention-days: 30
 
