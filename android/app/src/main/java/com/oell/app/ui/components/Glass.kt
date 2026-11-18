@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,7 +23,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.oell.app.R
 import com.oell.app.ui.theme.OellColors
 import com.oell.app.ui.theme.OellType
 
@@ -76,32 +74,5 @@ fun MenuCard(
         if (subtitle != null) {
             Text(text = subtitle, style = OellType.cardSubtitle, textAlign = TextAlign.Center)
         }
-    }
-}
-
-/** Bouton principal « Commencer → » : pastille dorée translucide, texte crème, flèche fine à droite. */
-@Composable
-fun StartButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(50)
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .background(
-                brush = Brush.horizontalGradient(
-                    0f to OellColors.Gold.copy(alpha = 0.55f),
-                    0.5f to OellColors.Amber.copy(alpha = 0.38f),
-                    1f to OellColors.Gold.copy(alpha = 0.55f),
-                ),
-                shape = shape,
-            )
-            .border(width = 1.2.dp, brush = GlassBrushes.border, shape = shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Spacer(Modifier.weight(1f))
-        Text(text = text, style = OellType.button)
-        Spacer(Modifier.weight(1f))
-        Image(painter = painterResource(R.drawable.ic_arrow_right), contentDescription = null, modifier = Modifier.size(22.dp))
     }
 }

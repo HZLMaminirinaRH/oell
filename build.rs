@@ -7,8 +7,11 @@
 //!   OELL_LLAMA_ALLOW_MISMATCH=1 accepte une copie dont le commit diffère du commit épinglé
 //!   OELL_GGML_NATIVE=0|1        -march=native (défaut : 1 en compilation native, 0 en croisé)
 //!   OELL_GGML_OPENMP=0|1        OpenMP (défaut : 0, pour ne pas dépendre de libomp.so dans l'APK)
-//!   OELL_CXX_STDLIB=<nom>       bibliothèque C++ à lier (défaut : c++_shared sur Android,
-//!                               c++ sur Apple/BSD, stdc++ ailleurs ; c++_static pour l'APK)
+//!   OELL_CXX_STDLIB=<nom>       bibliothèque C++ à lier (défaut : c++_static en compilation croisée vers
+//!                               Android — rien à embarquer dans l'APK —, c++_shared pour un build natif
+//!                               sous Termux, c++ sur Apple/BSD, stdc++ ailleurs)
+//!   OELL_ARM_ARCH=<march>       instructions ARM imposées hors -march=native (défaut en croisé vers
+//!                               Android arm64 : armv8.2-a+dotprod+fp16 ; chaîne vide = rien imposer)
 //!   OELL_CMAKE_ARGS="-DK=V …"   définitions CMake supplémentaires
 
 fn main() {
@@ -35,6 +38,7 @@ mod llama {
             "OELL_GGML_NATIVE",
             "OELL_GGML_OPENMP",
             "OELL_CXX_STDLIB",
+            "OELL_ARM_ARCH",
             "OELL_CMAKE_ARGS",
         ] {
             println!("cargo:rerun-if-env-changed={var}");
@@ -53,8 +57,19 @@ mod llama {
         let target = env::var("TARGET").expect("TARGET");
         let host = env::var("HOST").expect("HOST");
         let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-        let native = flag("OELL_GGML_NATIVE", target == host);
+        let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+        let cross = target != host;
+        let native = flag("OELL_GGML_NATIVE", !cross);
         let openmp = flag("OELL_GGML_OPENMP", false);
+        // Hors -march=native, llama.cpp ne ferait confiance qu'à armv8-a : sans dotprod ni fp16, le
+        // décodage serait nettement plus lent sur tout téléphone récent.
+        let arm_arch = match env::var("OELL_ARM_ARCH") {
+            Ok(v) => v,
+            Err(_) if cross && target_os == "android" && target_arch == "aarch64" => {
+                "armv8.2-a+dotprod+fp16".to_owned()
+            }
+            Err(_) => String::new(),
+        };
 
         let mut cfg = cmake::Config::new(manifest.join("csrc"));
         cfg.profile("Release") // toujours optimisé : un llama.cpp en Debug serait inutilisable
@@ -62,6 +77,12 @@ mod llama {
             .define("OELL_GGML_NATIVE", on_off(native))
             .define("OELL_GGML_OPENMP", on_off(openmp))
             .build_target("oell_shim");
+        if !native && !arm_arch.is_empty() {
+            cfg.define("GGML_CPU_ARM_ARCH", &arm_arch);
+        }
+        // Le code Rust s'en sert pour refuser proprement un processeur trop ancien (au lieu d'un SIGILL).
+        let built_for = if native { "" } else { arm_arch.as_str() };
+        println!("cargo:rustc-env=OELL_ARM_ARCH_BUILD={built_for}");
         if let Ok(extra) = env::var("OELL_CMAKE_ARGS") {
             for tok in extra.split_whitespace() {
                 if let Some((k, v)) = tok.strip_prefix("-D").and_then(|kv| kv.split_once('=')) {
@@ -93,11 +114,18 @@ mod llama {
         }
 
         let stdlib = env::var("OELL_CXX_STDLIB").unwrap_or_else(|_| match target_os.as_str() {
+            "android" if cross => "c++_static".to_owned(),
             "android" => "c++_shared".to_owned(),
             "macos" | "ios" | "freebsd" | "openbsd" => "c++".to_owned(),
             _ => "stdc++".to_owned(),
         });
-        println!("cargo:rustc-link-lib={stdlib}");
+        if stdlib == "c++_static" {
+            // libc++_static.a a besoin des symboles de libc++abi.a (exceptions, RTTI)
+            println!("cargo:rustc-link-lib=static=c++_static");
+            println!("cargo:rustc-link-lib=static=c++abi");
+        } else {
+            println!("cargo:rustc-link-lib={stdlib}");
+        }
         if openmp {
             println!("cargo:rustc-link-lib={}", if target_os == "android" { "omp" } else { "gomp" });
         }

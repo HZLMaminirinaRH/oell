@@ -16,9 +16,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   OELL_GGML_NATIVE: "0"
-  NDK_VERSION: "28.2.13676358"   # NDK r28c : version par défaut de l'AGP 9.x
-  GRADLE_VERSION: "9.5.0"        # minimum de l'AGP 9.3
-  JAVA_VERSION: "21"             # l'AGP exige 17 minimum ; 21 évite un plantage de lint de l'AGP 9.3 sous JDK 17
+  NDK_VERSION: "28.2.13676358"   # NDK r28c : version par défaut de l'AGP 9.4
+  GRADLE_VERSION: "9.9.1"        # dernière version, celle de Termux (l'AGP 9.4 exige 9.6.0 au minimum)
+  JAVA_VERSION: "25"             # JDK 25 (LTS), comme dans Termux ; l'AGP exige 17 au minimum
 
 jobs:
   # ── Rapide : formatage, clippy, tests (sans C++), sur stable et sur la version minimale supportée ──

@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,19 +23,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.coerceIn
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import com.oell.app.R
 import com.oell.app.ui.Routes
 import com.oell.app.ui.art.HeroArt
 import com.oell.app.ui.components.CopyrightFooter
 import com.oell.app.ui.components.MenuCard
-import com.oell.app.ui.components.StartButton
 import com.oell.app.ui.theme.OellType
 
 /**
- * Accueil. Toutes les dimensions dérivent de la largeur et de la hauteur disponibles : la hauteur du paysage
- * suit l'écran, les cartes gardent les proportions de la maquette, et le contenu défile si l'écran est trop court.
+ * Accueil. Le paysage et la sphère occupent tout l'espace que ne prennent pas le logo, l'accroche, les quatre cartes
+ * (calées en bas) et le pied de page ; sur un écran trop court, le contenu défile et le paysage garde 280 dp.
  */
 @Composable
 fun HomeScreen(onNavigate: (String) -> Unit) {
@@ -42,7 +44,12 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
         val sidePadding = 16.dp
         val cardWidth = (maxWidth - sidePadding * 2 - gap) / 2
         val cardHeight = maxOf(84.dp, cardWidth * 0.47f)
-        val heroHeight = (screenHeight * 0.34f).coerceIn(220.dp, 380.dp)
+        val insets = WindowInsets.safeDrawing.asPaddingValues()
+        // Hauteur de tout ce qui n'est pas le paysage : marge 12 + logo 72 + 10 + slogan 44 + accroche 48 + 16
+        // + écart minimal 16 avant les cartes + cartes (2 rangées et 10 entre elles) + 16 + pied de page 40 + barres système.
+        val fixedHeight = 12.dp + 72.dp + 10.dp + 44.dp + 48.dp + 16.dp + 16.dp + cardHeight * 2 + 10.dp + 16.dp + 40.dp +
+            insets.calculateTopPadding() + insets.calculateBottomPadding()
+        val heroHeight = (screenHeight - fixedHeight).coerceAtLeast(280.dp)
 
         Column(
             modifier = Modifier
@@ -73,6 +80,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.weight(1f))   // l'éventuel espace restant va au-dessus des cartes : elles restent en bas
 
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = sidePadding),
@@ -89,15 +97,8 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 MenuCard("Mémoire", "Cognitive", R.drawable.ic_menu_memory, { onNavigate(Routes.MEMORY) }, Modifier.weight(1f).height(cardHeight))
                 MenuCard("Modèles", "GGUF", R.drawable.ic_menu_model, { onNavigate(Routes.MODELS) }, Modifier.weight(1f).height(cardHeight))
             }
-            Spacer(Modifier.height(18.dp))
-            StartButton(
-                text = "Commencer",
-                onClick = { onNavigate(Routes.CHAT) },
-                modifier = Modifier.fillMaxWidth(0.8f).height(48.dp),
-            )
 
             Spacer(Modifier.height(16.dp))
-            Spacer(Modifier.weight(1f))
             // Bas à gauche : Copyright © <année> OELL v<version>
             CopyrightFooter(
                 onCopyright = { onNavigate(Routes.COPYRIGHT) },

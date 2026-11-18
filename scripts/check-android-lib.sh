@@ -43,6 +43,19 @@ if [ "$other" -ne 0 ]; then
   fail=1
 fi
 
+echo "== symboles non résolus (le runtime C++ doit être lié statiquement) =="
+"$NM" -D --undefined-only "$SO" | awk '{print $NF}' | sed 's/@.*//' | sort -u > "$TMP/oell_undef.txt"
+# Fournis par bionic (libc.so) : les seuls symboles __cxa_* qui peuvent rester non résolus.
+cpp=$(grep -E '^(_Z|__gxx_|__cxa_)' "$TMP/oell_undef.txt" | grep -vE '^(__cxa_atexit|__cxa_finalize|__cxa_thread_atexit_impl)$' || true)
+others=$(grep -vE '^(_Z|__gxx_|__cxa_)' "$TMP/oell_undef.txt" | wc -l | tr -d ' ')
+echo "  non résolus hors C++ (fournis par libc, libm, libdl, liblog, libandroid) : $others"
+if [ -n "$cpp" ]; then
+  echo "ERREUR : symboles C++ non résolus : l'application ne chargerait pas la bibliothèque (dlopen)."
+  echo "         Lier c++_static ET c++abi (variable OELL_CXX_STDLIB=c++_static, build.rs à jour)."
+  echo "$cpp" | head -10 | sed 's/^/  /'
+  fail=1
+fi
+
 echo "== alignement des segments (16 Kio requis pour Android 15+) =="
 "$READELF" -lW "$SO" | awk '$1=="LOAD" {print $NF}' | sort -u > "$TMP/oell_align.txt"
 sed 's/^/  /' "$TMP/oell_align.txt"

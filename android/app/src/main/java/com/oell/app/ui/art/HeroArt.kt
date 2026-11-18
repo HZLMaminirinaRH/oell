@@ -2,6 +2,7 @@ package com.oell.app.ui.art
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -26,7 +27,7 @@ import kotlin.math.sqrt
  */
 @Composable
 fun HeroArt(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.clipToBounds()) {
         val w = size.width
         val h = size.height
         val horizon = h * 0.80f
@@ -55,6 +56,11 @@ private val NODES = floatArrayOf(
 )
 private val EDGES = intArrayOf(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 0, 0, 9, 1, 9, 9, 10, 2, 10, 10, 4, 10, 5, 9, 7, 9, 8)
 
+/** Sphère : 30 % de la largeur en rayon (60 % en diamètre), bornée par la hauteur du paysage. */
+private fun sphereRadius(w: Float, h: Float): Float = minOf(w * 0.30f, h * 0.34f)
+
+private fun sphereCenter(w: Float, h: Float): Offset = Offset(w / 2f, h * 0.45f)
+
 private fun DrawScope.drawSky(w: Float, h: Float, horizon: Float) {
     drawRect(
         brush = Brush.verticalGradient(
@@ -66,7 +72,7 @@ private fun DrawScope.drawSky(w: Float, h: Float, horizon: Float) {
         ),
         size = Size(w, horizon),
     )
-    val sun = Offset(w / 2f, h * 0.50f)
+    val sun = sphereCenter(w, h)
     drawCircle(
         brush = Brush.radialGradient(
             0f to OellColors.GoldLight.copy(alpha = 0.55f),
@@ -148,8 +154,8 @@ private fun DrawScope.drawLake(w: Float, h: Float, horizon: Float) {
 
 /** Anneau d'orbite : l'ellipse entière derrière la sphère, puis sa moitié basse devant (comme sur la maquette). */
 private fun DrawScope.drawOrbit(w: Float, h: Float, front: Boolean) {
-    val r = minOf(w * 0.20f, h * 0.40f)
-    val c = Offset(w / 2f, h * 0.46f)
+    val r = sphereRadius(w, h)
+    val c = sphereCenter(w, h)
     val rx = r * 1.52f
     val ry = r * 0.40f
     val ring = Brush.horizontalGradient(
@@ -178,8 +184,8 @@ private fun DrawScope.drawOrbit(w: Float, h: Float, front: Boolean) {
 }
 
 private fun DrawScope.drawSphere(w: Float, h: Float) {
-    val r = minOf(w * 0.20f, h * 0.40f)
-    val c = Offset(w / 2f, h * 0.46f)
+    val r = sphereRadius(w, h)
+    val c = sphereCenter(w, h)
     val hair = 0.8.dp.toPx()
 
     // Halo
