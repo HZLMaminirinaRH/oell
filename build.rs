@@ -120,9 +120,11 @@ mod llama {
             _ => "stdc++".to_owned(),
         });
         if stdlib == "c++_static" {
-            // libc++_static.a a besoin des symboles de libc++abi.a (exceptions, RTTI)
-            println!("cargo:rustc-link-lib=static=c++_static");
-            println!("cargo:rustc-link-lib=static=c++abi");
+            // libc++_static.a a besoin des symboles de libc++abi.a (exceptions, RTTI).
+            // « -bundle » : rustc ne cherche pas ces archives lui-même (sans cela : « could not find native static
+            // library `c++_static` ») ; c'est l'éditeur de liens du NDK qui les trouve dans son sysroot.
+            println!("cargo:rustc-link-lib=static:-bundle=c++_static");
+            println!("cargo:rustc-link-lib=static:-bundle=c++abi");
         } else {
             println!("cargo:rustc-link-lib={stdlib}");
         }
