@@ -1,0 +1,253 @@
+package com.oell.app
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.oell.engine.ChatMessage
+import com.oell.engine.GGUFEngine
+import com.oell.engine.Role
+import com.oell.engine.StorageManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+enum class EngineStatus { IDLE, LOADING, READY, FAILED }
+
+data class PickedFile(val name: String, val sizeBytes: Long)
+
+/**
+ * État partagé de l'application : fichiers choisis, moteur, conversation. Un singleton survit à la rotation de
+ * l'écran et à la navigation ; il ne survit pas à la mort du processus (le moteur est alors à recharger, les
+ * fichiers choisis sont retrouvés).
+ *
+ * - Le modèle (≈ 3,8 Go) est lu en place par descripteur de fichier : aucune copie.
+ * - Le projecteur de vision (≈ 1 Go) est copié dans le stockage privé, car libmtmd le charge par chemin.
+ */
+object OellRuntime {
+    const val SYSTEM_PROMPT =
+        "Tu es OELL, un assistant d'intelligence artificielle local. Réponds en français, de façon claire et concise."
+
+    private const val PREFS = "oell"
+    private const val KEY_MODEL_URI = "model_uri"
+    private const val KEY_MODEL_NAME = "model_name"
+    private const val KEY_MODEL_SIZE = "model_size"
+    private const val KEY_MMPROJ_NAME = "mmproj_name"
+    private const val MMPROJ_FILE = "mmproj.gguf"
+    private const val MAX_TOKENS = 768
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var appContext: Context? = null
+    private var engine: GGUFEngine? = null
+
+    var status by mutableStateOf(EngineStatus.IDLE)
+        private set
+    var statusDetail by mutableStateOf("")
+        private set
+    var model by mutableStateOf<PickedFile?>(null)
+        private set
+    var mmproj by mutableStateOf<PickedFile?>(null)
+        private set
+    var copyProgress by mutableStateOf<Float?>(null)
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+    var generating by mutableStateOf(false)
+        private set
+    var chatError by mutableStateOf<String?>(null)
+        private set
+    var exportInfo by mutableStateOf<String?>(null)
+        private set
+    val messages = mutableStateListOf<ChatMessage>()
+
+    fun init(context: Context) {
+        if (appContext != null) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val uri = prefs.getString(KEY_MODEL_URI, null)?.let(Uri::parse)
+        val stillGranted = uri != null && ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        if (stillGranted) {
+            model = PickedFile(prefs.getString(KEY_MODEL_NAME, null) ?: "modèle.gguf", prefs.getLong(KEY_MODEL_SIZE, 0L))
+        }
+        val copy = File(ctx.noBackupFilesDir, MMPROJ_FILE)
+        if (copy.exists()) {
+            mmproj = PickedFile(prefs.getString(KEY_MMPROJ_NAME, null) ?: MMPROJ_FILE, copy.length())
+        }
+    }
+
+    // ───────────── Choix des fichiers ─────────────
+
+    fun pickModel(uri: Uri) {
+        val ctx = appContext ?: return
+        try {
+            ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            // Le fournisseur ne permet pas de garder l'accès : le fichier reste utilisable jusqu'à la fermeture.
+        }
+        val info = describe(ctx, uri)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_MODEL_URI, uri.toString())
+            .putString(KEY_MODEL_NAME, info.name)
+            .putLong(KEY_MODEL_SIZE, info.sizeBytes)
+            .apply()
+        model = info
+        notice = null
+        unloadEngine()
+    }
+
+    fun pickMmproj(uri: Uri) {
+        val ctx = appContext ?: return
+        if (copyProgress != null) return
+        val info = describe(ctx, uri)
+        copyProgress = 0f
+        notice = null
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { copyToPrivate(ctx, uri, info.sizeBytes) } }
+            copyProgress = null
+            result
+                .onSuccess { bytes ->
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MMPROJ_NAME, info.name).apply()
+                    mmproj = PickedFile(info.name, bytes)
+                    unloadEngine() // à recharger pour prendre le projecteur en compte
+                }
+                .onFailure { notice = "Copie du projecteur impossible : ${it.message}" }
+        }
+    }
+
+    private fun describe(ctx: Context, uri: Uri): PickedFile {
+        var name = uri.lastPathSegment ?: "fichier"
+        var size = 0L
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                c.getString(0)?.let { name = it }
+                if (!c.isNull(1)) size = c.getLong(1)
+            }
+        }
+        return PickedFile(name, size)
+    }
+
+    /** Écrit dans un fichier .part, vérifie la taille, puis renomme : jamais de projecteur à moitié copié. */
+    private fun copyToPrivate(ctx: Context, uri: Uri, expectedSize: Long): Long {
+        val dir = ctx.noBackupFilesDir
+        val part = File(dir, "$MMPROJ_FILE.part")
+        val dest = File(dir, MMPROJ_FILE)
+        var copied = 0L
+        ctx.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "impossible d'ouvrir le fichier" }
+            FileOutputStream(part).use { out ->
+                val buffer = ByteArray(1 shl 20)
+                var lastReport = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    copied += n
+                    if (expectedSize > 0 && copied - lastReport >= (16L shl 20)) {
+                        lastReport = copied
+                        copyProgress = (copied.toFloat() / expectedSize).coerceIn(0f, 1f)
+                    }
+                }
+                out.fd.sync()
+            }
+        }
+        check(expectedSize <= 0 || copied == expectedSize) { "copie incomplète ($copied octets sur $expectedSize)" }
+        check(part.renameTo(dest)) { "renommage impossible" }
+        return copied
+    }
+
+    // ───────────── Moteur ─────────────
+
+    fun loadEngine() {
+        val ctx = appContext ?: return
+        val uriString = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODEL_URI, null) ?: return
+        if (status == EngineStatus.LOADING) return
+        unloadEngine()
+        status = EngineStatus.LOADING
+        statusDetail = "Chargement du modèle…"
+        scope.launch {
+            val e = GGUFEngine(ctx)
+            engine = e
+            val loaded = e.initEngine(Uri.parse(uriString))
+            if (loaded.isFailure) {
+                e.close()
+                engine = null
+                fail(loaded.exceptionOrNull())
+                return@launch
+            }
+            val copy = File(ctx.noBackupFilesDir, MMPROJ_FILE)
+            var detail = ""
+            if (mmproj != null && copy.exists()) {
+                statusDetail = "Chargement du projecteur de vision…"
+                val vision = e.initVisionProjector(Uri.fromFile(copy))
+                if (vision.isFailure) detail = "Projecteur de vision non chargé : ${vision.exceptionOrNull()?.message}"
+            }
+            status = EngineStatus.READY
+            statusDetail = detail
+        }
+    }
+
+    private fun fail(t: Throwable?) {
+        status = EngineStatus.FAILED
+        statusDetail = t?.message ?: t?.javaClass?.simpleName ?: "erreur inconnue"
+    }
+
+    private fun unloadEngine() {
+        engine?.close()
+        engine = null
+        status = EngineStatus.IDLE
+        statusDetail = ""
+    }
+
+    // ───────────── Conversation ─────────────
+
+    fun send(text: String) {
+        val e = engine ?: return
+        val clean = text.trim()
+        if (status != EngineStatus.READY || generating || clean.isEmpty()) return
+        chatError = null
+        messages.add(ChatMessage(Role.USER, clean))
+        generating = true
+        scope.launch {
+            val history = buildList {
+                add(ChatMessage(Role.SYSTEM, SYSTEM_PROMPT))
+                addAll(messages)
+            }
+            e.generate(history, MAX_TOKENS)
+                .onSuccess { answer -> if (answer.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, answer.trim())) }
+                .onFailure { chatError = it.message ?: it.javaClass.simpleName }
+            generating = false
+        }
+    }
+
+    /** Bouton « Arrêter » : interrompt la génération (le natif rend ce qu'il a produit jusque-là). */
+    fun stop() {
+        engine?.cancelGeneration()
+    }
+
+    fun clearChat() {
+        messages.clear()
+        chatError = null
+        exportInfo = null
+    }
+
+    /** Écrit la conversation dans Téléchargements/oell (mots et pages A4 dans l'en-tête). */
+    fun exportConversation() {
+        val ctx = appContext ?: return
+        if (messages.isEmpty()) return
+        val text = messages.joinToString("\n\n") { (if (it.role == Role.USER) "Vous : " else "OELL : ") + it.content }
+        scope.launch {
+            StorageManager(ctx).exportConversationLog(text)
+                .onSuccess { exportInfo = "Journal enregistré dans Téléchargements/oell" }
+                .onFailure { exportInfo = "Export impossible : ${it.message}" }
+        }
+    }
+}

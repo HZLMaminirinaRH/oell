@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
@@ -74,5 +76,23 @@ fun MenuCard(
         if (subtitle != null) {
             Text(text = subtitle, style = OellType.cardSubtitle, textAlign = TextAlign.Center)
         }
+    }
+}
+
+/** Bouton « verre doré » (actions secondaires : choisir un fichier, envoyer, arrêter, effacer…). */
+@Composable
+fun GlassButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(shape)
+            .background(brush = GlassBrushes.fill, shape = shape)
+            .border(width = 1.dp, brush = GlassBrushes.border, shape = shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = text, style = OellType.cardTitle.copy(color = OellColors.GoldLight))
     }
 }

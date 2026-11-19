@@ -16,6 +16,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        OellRuntime.init(applicationContext)
         setContent { OellApp() }
     }
 }

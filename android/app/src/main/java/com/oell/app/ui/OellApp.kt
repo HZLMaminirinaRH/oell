@@ -10,8 +10,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.oell.app.ui.screens.ChatScreen
 import com.oell.app.ui.screens.CopyrightScreen
 import com.oell.app.ui.screens.HomeScreen
+import com.oell.app.ui.screens.ModelsScreen
 import com.oell.app.ui.screens.PlaceholderScreen
 import com.oell.app.ui.theme.OellBackground
 import com.oell.app.ui.theme.OellTheme
@@ -37,10 +39,10 @@ fun OellApp() {
             when (route) {
                 Routes.HOME -> HomeScreen(onNavigate = { route = it })
                 Routes.COPYRIGHT -> CopyrightScreen(onBack = back)
-                Routes.CHAT -> PlaceholderScreen("Conversation", "Dialoguez. Analysez. Explorez.", back)
+                Routes.CHAT -> ChatScreen(onBack = back, onOpenModels = { route = Routes.MODELS })
                 Routes.VISION -> PlaceholderScreen("Vision", "Voyez. Comprenez. Interagissez.", back)
                 Routes.MEMORY -> PlaceholderScreen("Mémoire", "Vos connaissances. Toujours avec vous.", back)
-                Routes.MODELS -> PlaceholderScreen("Modèles GGUF", "Choisissez vos cerveaux.", back)
+                Routes.MODELS -> ModelsScreen(onBack = back)
                 else -> HomeScreen(onNavigate = { route = it })
             }
         }

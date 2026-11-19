@@ -1,0 +1,185 @@
+package com.oell.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.oell.app.EngineStatus
+import com.oell.app.OellRuntime
+import com.oell.app.ui.components.GlassButton
+import com.oell.app.ui.components.glass
+import com.oell.app.ui.theme.OellColors
+import com.oell.app.ui.theme.OellType
+import com.oell.engine.ChatMessage
+import com.oell.engine.Role
+import com.oell.engine.TextStats
+
+private val Warning = Color(0xFFE5A07A)
+
+/**
+ * Conversation avec le moteur local. La réponse s'affiche d'un bloc à la fin de la génération : le flux de texte
+ * mot à mot demande une fonction JNI de plus (étape suivante).
+ */
+@Composable
+fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val messages = OellRuntime.messages
+    val generating = OellRuntime.generating
+
+    LaunchedEffect(messages.size, generating) {
+        val last = messages.size + (if (generating) 1 else 0) - 1
+        if (last >= 0) listState.animateScrollToItem(last)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        PageHeader("Conversation", "Dialoguez. Analysez. Explorez.", onBack)
+        Spacer(Modifier.height(12.dp))
+
+        if (OellRuntime.status != EngineStatus.READY) {
+            NotReadyCard(onOpenModels)
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(messages) { message -> Bubble(message) }
+                if (generating) item { Thinking() }
+            }
+            OellRuntime.chatError?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(text = "⚠ $it", style = OellType.cardSubtitle.copy(color = Warning))
+            }
+            OellRuntime.exportInfo?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(text = it, style = OellType.cardSubtitle)
+            }
+            if (messages.isNotEmpty() && !generating) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(text = "Effacer", onClick = OellRuntime::clearChat)
+                    GlassButton(text = "Exporter", onClick = OellRuntime::exportConversation)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.weight(1f),
+                    enabled = !generating,
+                    maxLines = 5,
+                    placeholder = { Text(text = "Écrire un message…", color = OellColors.TextMuted) },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = OellColors.TextPrimary,
+                        unfocusedTextColor = OellColors.TextPrimary,
+                        disabledTextColor = OellColors.TextMuted,
+                        cursorColor = OellColors.Gold,
+                        focusedBorderColor = OellColors.Gold,
+                        unfocusedBorderColor = OellColors.Gold.copy(alpha = 0.4f),
+                        disabledBorderColor = OellColors.Gold.copy(alpha = 0.2f),
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                    ),
+                )
+                Spacer(Modifier.width(8.dp))
+                if (generating) {
+                    GlassButton(text = "Arrêter", onClick = OellRuntime::stop)
+                } else {
+                    GlassButton(
+                        text = "Envoyer",
+                        enabled = draft.isNotBlank(),
+                        onClick = {
+                            OellRuntime.send(draft)
+                            draft = ""
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotReadyCard(onOpenModels: () -> Unit) {
+    val loading = OellRuntime.status == EngineStatus.LOADING
+    Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+        Text(text = if (loading) "Chargement du moteur…" else "Aucun modèle n'est chargé.", style = OellType.cardTitle)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Choisissez un fichier .gguf, puis chargez le moteur dans l'écran Modèles.",
+            style = OellType.body,
+        )
+        Spacer(Modifier.height(12.dp))
+        GlassButton(text = "Ouvrir Modèles", onClick = onOpenModels)
+    }
+}
+
+@Composable
+private fun Thinking() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OellColors.Gold, strokeWidth = 2.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(text = "OELL réfléchit…", style = OellType.cardSubtitle)
+    }
+}
+
+@Composable
+private fun Bubble(message: ChatMessage) {
+    val isUser = message.role == Role.USER
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    ) {
+        val base = Modifier.fillMaxWidth(0.88f)
+        val styled = if (isUser) {
+            base
+                .clip(shape)
+                .background(OellColors.Gold.copy(alpha = 0.18f), shape)
+                .border(1.dp, OellColors.Gold.copy(alpha = 0.5f), shape)
+        } else {
+            base.glass(shape)
+        }
+        Column(modifier = styled.padding(12.dp)) {
+            SelectionContainer { Text(text = message.content, style = OellType.body) }
+            if (!isUser) {
+                val words = TextStats.countWords(message.content)
+                Spacer(Modifier.height(6.dp))
+                Text(text = "$words mots · ${TextStats.pagesLabel(words)} A4", style = OellType.footer)
+            }
+        }
+    }
+}
