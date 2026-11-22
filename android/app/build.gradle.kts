@@ -19,8 +19,25 @@ android {
         ndk { abiFilters += "arm64-v8a" }   // la bibliothèque Rust n'est produite que pour arm64
     }
 
+    signingConfigs {
+        // Clé de debug stable fournie par la CI (secret OELL_DEBUG_KEYSTORE_B64 écrit dans un fichier). Sans elle, AGP
+        // génère une clé jetable par exécution, et Android refuse la mise à jour (« conflit avec un paquet existant »).
+        create("oellDebug") {
+            val keystore = System.getenv("OELL_DEBUG_KEYSTORE_FILE")
+            if (keystore != null) {
+                storeFile = file(keystore)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
-        debug { isMinifyEnabled = false }
+        debug {
+            isMinifyEnabled = false
+            if (System.getenv("OELL_DEBUG_KEYSTORE_FILE") != null) signingConfig = signingConfigs.getByName("oellDebug")
+        }
         release { isMinifyEnabled = false }   // pas de R8 tant que le JNI n'a pas ses règles de conservation
     }
 

@@ -146,8 +146,8 @@ jobs:
           KEYSTORE_B64: ${{ secrets.OELL_DEBUG_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            printf '%s' "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/oell-debug.keystore"
+            echo "OELL_DEBUG_KEYSTORE_FILE=$RUNNER_TEMP/oell-debug.keystore" >> "$GITHUB_ENV"
             echo "Clé de debug restaurée depuis le secret."
           else
             echo "::warning::Secret OELL_DEBUG_KEYSTORE_B64 absent : clé de debug éphémère (l'APK ne se mettra pas à jour par-dessus le précédent)."
@@ -156,6 +156,15 @@ jobs:
       - name: Tests unitaires Kotlin et APK debug
         working-directory: android
         run: gradle --no-daemon testDebugUnitTest assembleDebug
+
+      # Deux APK sont des mises à jour l'un de l'autre seulement si cette empreinte est identique.
+      - name: Empreinte de la signature de l'APK
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          FP=$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep -m1 "SHA-256 digest" | sed 's/.*: //')
+          echo "Signature SHA-256 : $FP"
+          echo "OELL_APK_SHA256=$FP" >> "$GITHUB_ENV"
+          echo "Signature de l'APK : \`$FP\`" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -172,4 +181,4 @@ jobs:
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk oell-debug.apk
           gh release delete dev --cleanup-tag --yes || true
-          gh release create dev oell-debug.apk --prerelease --title "OELL dev (APK debug)" --notes "Build ${GITHUB_SHA::7} du $(date -u +%F)"
+          gh release create dev oell-debug.apk --prerelease --title "OELL dev (APK debug)" --notes "Build ${GITHUB_SHA::7} du $(date -u +%F) · signature SHA-256 ${OELL_APK_SHA256:0:16}…"
