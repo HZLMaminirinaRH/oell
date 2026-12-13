@@ -40,14 +40,16 @@ import com.oell.app.ui.components.glass
 import com.oell.app.ui.theme.OellColors
 import com.oell.app.ui.theme.OellType
 import com.oell.engine.ChatMessage
+import com.oell.engine.GenOutcome
 import com.oell.engine.Role
 import com.oell.engine.TextStats
+import java.util.Locale
 
 private val Warning = Color(0xFFE5A07A)
 
 /**
- * Conversation avec le moteur local. La réponse s'affiche d'un bloc à la fin de la génération : le flux de texte
- * mot à mot demande une fonction JNI de plus (étape suivante).
+ * Conversation avec le moteur local. La réponse s'écrit au fil de la génération ; en dessous, le débit mesuré, et un
+ * bouton « Continuer » quand le plafond de jetons a coupé la réponse.
  */
 @Composable
 fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
@@ -56,9 +58,10 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     val messages = OellRuntime.messages
     val generating = OellRuntime.generating
 
-    LaunchedEffect(messages.size, generating) {
+    // Suit la réponse qui s'écrit : on recale en bas à chaque message et tous les ≈ 120 caractères reçus.
+    LaunchedEffect(messages.size, generating, OellRuntime.streamingText.length / 120) {
         val last = messages.size + (if (generating) 1 else 0) - 1
-        if (last >= 0) listState.animateScrollToItem(last)
+        if (last >= 0) listState.scrollToItem(last, 100_000)
     }
 
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -74,7 +77,9 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(messages) { message -> Bubble(message) }
-                if (generating) item { Thinking() }
+                if (generating) item { StreamingBubble(OellRuntime.streamingText) }
+                val stats = OellRuntime.lastStats
+                if (!generating && stats != null) item { StatsLine(stats) }
             }
             OellRuntime.chatError?.let {
                 Spacer(Modifier.height(6.dp))
@@ -148,11 +153,43 @@ private fun NotReadyCard(onOpenModels: () -> Unit) {
 }
 
 @Composable
-private fun Thinking() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OellColors.Gold, strokeWidth = 2.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(text = "OELL réfléchit…", style = OellType.cardSubtitle)
+private fun StreamingBubble(text: String) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+        Column(modifier = Modifier.fillMaxWidth(0.88f).glass(shape).padding(12.dp)) {
+            if (text.isEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OellColors.Gold, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(text = "OELL réfléchit…", style = OellType.cardSubtitle)
+                }
+            } else {
+                Text(text = "$text ▌", style = OellType.body)
+            }
+            if (OellRuntime.thermalHot) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "🌡 L'appareil chauffe : le débit est réduit pour le refroidir.",
+                    style = OellType.footer.copy(color = Warning),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsLine(stats: GenOutcome) {
+    val minutes = (stats.seconds / 60).toInt()
+    val seconds = (stats.seconds % 60).toInt()
+    val duration = if (minutes > 0) "$minutes min $seconds s" else "$seconds s"
+    val rate = String.format(Locale.FRANCE, "%.1f", stats.tokPerS)
+    val paused = if (stats.pausedSeconds >= 1.0) " · pauses thermiques ${stats.pausedSeconds.toInt()} s" else ""
+    Column {
+        Text(text = "$rate jetons/s · $duration · ${stats.generatedTokens} jetons$paused", style = OellType.footer)
+        if (stats.truncated) {
+            Spacer(Modifier.height(8.dp))
+            GlassButton(text = "Continuer", onClick = OellRuntime::continueAnswer)
+        }
     }
 }
 

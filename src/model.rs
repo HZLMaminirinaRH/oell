@@ -19,13 +19,31 @@ use crate::adaptive::{Controller, Decision, Observation};
 use crate::backend::Backend;
 use crate::device::{Device, MB};
 use crate::error::OellError;
-use crate::inference::{fit_messages, Flow, GenRequest, RepetitionGuard, Sampling, DEFAULT_MAX_NEW};
+use crate::inference::{fit_messages, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW};
 use crate::policy::{plan, CostModel, Limits, PlanInput, Policy};
 use crate::template::{neutralize, Gemma4Template, Message};
+use crate::thermal::{self, Pacer, ThermalState};
 use crate::vision;
 
 /// Source de mesures matérielles (injectable pour les tests).
 pub type Probe = Box<dyn Fn() -> Device + Send>;
+
+/// Résultat d'une génération.
+#[derive(Debug, Clone)]
+pub struct ChatOutcome {
+    /// Texte final, tel que le garde anti-boucle l'a validé.
+    pub text: String,
+    pub stop: StopReason,
+    pub prompt_tokens: u32,
+    pub generated_tokens: u32,
+    /// Durée totale, prompt compris, en secondes.
+    pub seconds: f32,
+    /// Pauses insérées par la régulation thermique, en secondes.
+    pub paused_seconds: f32,
+    /// Jetons par seconde sur le temps de travail (pauses exclues).
+    pub tok_per_s: f32,
+    pub loop_detected: bool,
+}
 
 /// Mémoire ajoutée aux poids du projecteur pour ses activations (estimation prudente).
 const VISION_OVERHEAD_MB: u64 = 256;
@@ -47,6 +65,7 @@ struct Inner {
 pub struct ModelContext {
     inner: Mutex<Inner>,
     cancel: AtomicBool,
+    thermal: ThermalState,
 }
 
 /// Validation préalable d'un fichier GGUF (lisible, magic « GGUF ») ; le fd est rendu intact.
@@ -175,7 +194,7 @@ impl ModelContext {
                 log::warn!("[oell] contexte {} refusé ({e}) : on reste sur le minimum", planned.policy.n_ctx);
             }
         }
-        Ok(Self { inner: Mutex::new(inner), cancel: AtomicBool::new(false) })
+        Ok(Self { inner: Mutex::new(inner), cancel: AtomicBool::new(false), thermal: ThermalState::default() })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -214,6 +233,19 @@ impl ModelContext {
     }
 
     pub fn chat(&self, messages: Vec<Message>, images: Vec<Vec<u8>>, max_new: u32) -> Result<String, OellError> {
+        self.chat_stream(messages, images, max_new, &mut |_| true).map(|outcome| outcome.text)
+    }
+
+    /// Génère en flux : `on_piece` reçoit chaque morceau de texte dès qu'il est produit et rend `false` pour interrompre.
+    /// Le texte final, la raison d'arrêt et les mesures sont rendus à la fin. La régulation thermique (voir `thermal`)
+    /// ralentit ou arrête la génération selon la pression transmise par `set_thermal`.
+    pub fn chat_stream(
+        &self,
+        messages: Vec<Message>,
+        images: Vec<Vec<u8>>,
+        max_new: u32,
+        on_piece: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ChatOutcome, OellError> {
         let mut lock = self.lock();
         let inner = &mut *lock;
         if inner.poisoned {
@@ -270,14 +302,26 @@ impl ModelContext {
         let faults_before = (inner.probe)().major_faults;
         let started = Instant::now();
         let mut guard = RepetitionGuard::new();
+        let mut pacer = Pacer::new(&self.thermal, &self.cancel);
+        let (mut caller_stop, mut thermal_stop) = (false, false);
         let result = inner.backend.generate(&req, &self.cancel, &mut |piece| {
-            if guard.push(piece) {
+            let looped = guard.push(piece);
+            if !on_piece(piece) {
+                caller_stop = true;
+                Flow::Stop
+            } else if looped {
+                Flow::Stop
+            } else if !pacer.after_token() {
+                thermal_stop = true;
                 Flow::Stop
             } else {
                 Flow::Continue
             }
         });
+        let paused = pacer.paused().as_secs_f32();
         let secs = started.elapsed().as_secs_f32().max(0.001);
+        // Débit et défauts de page se mesurent sur le temps de travail : les pauses thermiques n'y comptent pas.
+        let active_secs = (secs - paused).max(0.001);
 
         let stats = match result {
             Ok(s) => s,
@@ -304,25 +348,61 @@ impl ModelContext {
         let device = (inner.probe)();
         let affordable_ctx = inner.plan_ctx(&device).map_or_else(|_| inner.limits.ctx_min(), |p| p.policy.n_ctx);
         let obs = Observation {
-            tok_per_s: stats.generated_tokens as f32 / secs,
+            tok_per_s: stats.generated_tokens as f32 / active_secs,
             affordable_ctx,
-            major_faults_per_s: device.major_faults.saturating_sub(faults_before) as f32 / secs,
+            major_faults_per_s: device.major_faults.saturating_sub(faults_before) as f32 / active_secs,
             loop_detected,
         };
+        let stop = if caller_stop {
+            StopReason::Cancelled
+        } else if thermal_stop {
+            StopReason::Thermal
+        } else {
+            stats.stop
+        };
         log::info!(
-            "[oell] U={:.2} | {:.1} tok/s | ctx {} (permis {}) | {:.0} déf.maj/s | boucle={} | arrêt={:?}",
+            "[oell] U={:.2} | {:.1} tok/s | ctx {} (permis {}) | {:.0} déf.maj/s | boucle={} | pauses {:.1} s | arrêt={:?}",
             inner.controller.utility(&obs),
             obs.tok_per_s,
             policy.n_ctx,
             obs.affordable_ctx,
             obs.major_faults_per_s,
             loop_detected,
-            stats.stop
+            paused,
+            stop
         );
+        let tok_per_s = obs.tok_per_s;
         if let Decision::Change(p) = inner.controller.observe(&obs) {
             inner.pending = Some(p);
         }
-        Ok(text)
+        Ok(ChatOutcome {
+            text,
+            stop,
+            prompt_tokens: stats.prompt_tokens,
+            generated_tokens: stats.generated_tokens,
+            seconds: secs,
+            paused_seconds: paused,
+            tok_per_s,
+            loop_detected,
+        })
+    }
+
+    /// Transmet la mesure thermique d'Android (statut, marge prévisionnelle). La génération en cours en tient compte
+    /// sans verrou : ralentissement progressif, puis arrêt si l'état est critique.
+    pub fn set_thermal(&self, status: i32, headroom: f32) {
+        self.thermal.set(thermal::pressure(status, headroom));
+    }
+
+    /// Demande du système (manque de mémoire) : libère le projecteur de vision s'il est résident. Sans effet pendant une
+    /// génération (rend `false`) : le projecteur sert alors à l'image en cours.
+    pub fn trim_memory(&self) -> bool {
+        match self.inner.try_lock() {
+            Ok(mut inner) => {
+                inner.backend.unload_vision();
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 
@@ -519,5 +599,66 @@ mod tests {
         let (ctx, _, _) = engine();
         let msgs = vec![Message { role: Role::Assistant, content: "hum".into() }];
         assert!(matches!(ctx.chat(msgs, vec![], 64), Err(OellError::InvalidArgument(_))));
+    }
+
+    #[test]
+    fn chat_stream_delivers_pieces_in_order_then_the_outcome() {
+        let (ctx, _st, _) = engine();
+        let mut pieces = Vec::new();
+        let outcome = ctx
+            .chat_stream(user("salut"), vec![], 64, &mut |p| {
+                pieces.push(p.to_string());
+                true
+            })
+            .unwrap();
+        assert_eq!(pieces, vec!["Bonjour".to_string(), " !".to_string()]);
+        assert_eq!(outcome.text.trim(), "Bonjour !");
+        assert_eq!(outcome.generated_tokens, 2);
+        assert!(outcome.tok_per_s > 0.0);
+        assert_eq!(outcome.paused_seconds, 0.0);
+    }
+
+    #[test]
+    fn chat_stream_stops_when_the_caller_declines_more_text() {
+        let (ctx, st, _) = engine();
+        st.lock().unwrap().script = vec!["un ".into(), "deux ".into(), "trois".into()];
+        let mut seen = 0;
+        let outcome = ctx
+            .chat_stream(user("compte"), vec![], 64, &mut |_| {
+                seen += 1;
+                seen < 2
+            })
+            .unwrap();
+        assert_eq!(seen, 2);
+        assert_eq!(outcome.stop, StopReason::Cancelled);
+    }
+
+    #[test]
+    fn chat_is_chat_stream_without_a_listener() {
+        let (ctx, _st, _) = engine();
+        let text = ctx.chat(user("salut"), vec![], 64).unwrap();
+        assert_eq!(text.trim(), "Bonjour !");
+    }
+
+    #[test]
+    fn a_critical_thermal_state_stops_generation_after_the_first_piece() {
+        let (ctx, st, _) = engine();
+        st.lock().unwrap().script = vec!["a ".into(), "b ".into(), "c ".into()];
+        ctx.set_thermal(4, f32::NAN);
+        let outcome = ctx.chat_stream(user("x"), vec![], 64, &mut |_| true).unwrap();
+        assert_eq!(outcome.stop, StopReason::Thermal);
+        assert_eq!(outcome.text.trim(), "a");
+        // l'état redevient normal : la génération suivante va jusqu'au bout
+        ctx.set_thermal(0, 0.2);
+        let again = ctx.chat_stream(user("x"), vec![], 64, &mut |_| true).unwrap();
+        assert_ne!(again.stop, StopReason::Thermal);
+        assert_eq!(again.text.trim(), "a b c");
+    }
+
+    #[test]
+    fn trim_memory_is_harmless_when_idle() {
+        let (ctx, _st, _) = engine();
+        assert!(ctx.trim_memory());
+        assert_eq!(ctx.chat(user("encore"), vec![], 64).unwrap().trim(), "Bonjour !");
     }
 }

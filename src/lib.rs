@@ -18,6 +18,7 @@ pub mod llama;
 pub mod model;
 pub mod policy;
 pub mod template;
+pub mod thermal;
 pub mod vision;
 
 #[cfg(test)]
@@ -30,15 +31,15 @@ use std::ptr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use jni::objects::{JByteArray, JObject, JString};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::objects::{JByteArray, JObject, JString, JValue};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use serde::Deserialize;
 
 use backend::default_backend;
 use error::OellError;
 use inference::MAX_NEW_CAP;
-use model::ModelContext;
+use model::{ChatOutcome, ModelContext};
 use template::{Message, Role};
 
 // ───────────────────────────── registre de handles ─────────────────────────────
@@ -236,6 +237,85 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateChat(
     })
 }
 
+/// Remet un morceau de texte à `listener.onToken(String): Boolean` (faux = interrompre). Une exception côté Kotlin
+/// interrompt aussi la génération.
+fn send_piece(env: &mut JNIEnv, listener: &JObject, piece: &str) -> bool {
+    let Ok(text) = env.new_string(piece) else { return false };
+    let keep = env
+        .call_method(listener, "onToken", "(Ljava/lang/String;)Z", &[JValue::Object(&text)])
+        .and_then(|value| value.z())
+        .unwrap_or(false);
+    let failed = env.exception_check().unwrap_or(true);
+    if failed {
+        let _ = env.exception_clear();
+    }
+    // Évite d'accumuler des références locales pendant une longue génération.
+    let _ = env.delete_local_ref(text);
+    keep && !failed
+}
+
+/// Issue d'une génération, en JSON : texte final, raison d'arrêt et mesures.
+fn outcome_json(outcome: &ChatOutcome) -> String {
+    serde_json::json!({
+        "text": outcome.text,
+        "stop": format!("{:?}", outcome.stop),
+        "promptTokens": outcome.prompt_tokens,
+        "generatedTokens": outcome.generated_tokens,
+        "seconds": outcome.seconds,
+        "pausedSeconds": outcome.paused_seconds,
+        "tokPerS": outcome.tok_per_s,
+        "loop": outcome.loop_detected,
+    })
+    .to_string()
+}
+
+/// Génération en flux : chaque morceau de texte est remis à `listener` dès qu'il est produit ; rend l'issue en JSON.
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateChatStream(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    messages_json: JString,
+    max_tokens: jint,
+    listener: JObject,
+) -> jstring {
+    guarded(&mut env, ptr::null_mut(), |env| {
+        let ctx = lookup(handle)?;
+        let messages = parse_messages(&read_jstring(env, &messages_json)?)?;
+        let outcome = ctx.chat_stream(messages, Vec::new(), clamp_max_tokens(max_tokens), &mut |piece| {
+            send_piece(env, &listener, piece)
+        })?;
+        to_jstring(env, &outcome_json(&outcome))
+    })
+}
+
+/// Demande du système (`onTrimMemory`) : libère le projecteur de vision s'il est résident et si aucune génération n'est en cours.
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeUnloadVision(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jboolean {
+    match lookup(handle) {
+        Ok(ctx) if ctx.trim_memory() => JNI_TRUE,
+        _ => JNI_FALSE,
+    }
+}
+
+/// Mesure thermique d'Android (statut, marge prévisionnelle) : la génération en cours s'y adapte.
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeSetThermal(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    status: jint,
+    headroom: jfloat,
+) {
+    if let Ok(ctx) = lookup(handle) {
+        ctx.set_thermal(status, headroom);
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeAnalyzeImage(
     mut env: JNIEnv,
@@ -344,5 +424,25 @@ mod tests {
         assert!(parse_messages(r#"[{"role":"user"}]"#).is_err());
         let too_many = format!("[{}]", vec![r#"{"role":"user","content":"x"}"#; MAX_MESSAGES + 1].join(","));
         assert!(parse_messages(&too_many).is_err());
+    }
+
+    #[test]
+    fn outcome_json_carries_text_stop_and_measures() {
+        let outcome = ChatOutcome {
+            text: "Bonjour".into(),
+            stop: crate::inference::StopReason::MaxTokens,
+            prompt_tokens: 12,
+            generated_tokens: 3,
+            seconds: 2.5,
+            paused_seconds: 0.5,
+            tok_per_s: 1.5,
+            loop_detected: false,
+        };
+        let v: serde_json::Value = serde_json::from_str(&outcome_json(&outcome)).unwrap();
+        assert_eq!(v["text"], "Bonjour");
+        assert_eq!(v["stop"], "MaxTokens");
+        assert_eq!(v["promptTokens"], 12);
+        assert_eq!(v["generatedTokens"], 3);
+        assert_eq!(v["loop"], false);
     }
 }

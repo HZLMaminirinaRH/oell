@@ -57,6 +57,9 @@ pub trait Backend: Send {
     fn image_tokens(&self) -> u32 {
         DEFAULT_IMAGE_TOKENS
     }
+
+    /// Libère la mémoire du projecteur de vision s'il est résident (à la demande du système). Sans effet par défaut.
+    fn unload_vision(&mut self) {}
 }
 
 /// Backend par défaut : **échoue explicitement**. Plus jamais de réponse factice « avec succès ».

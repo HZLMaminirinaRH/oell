@@ -35,8 +35,8 @@ echo "== symboles exportés =="
 "$NM" -D --defined-only "$SO" | awk '$2=="T" {print $3}' > "$TMP/oell_syms.txt"
 jni=$(grep -c '^Java_com_oell_engine_GGUFEngine_' "$TMP/oell_syms.txt" || true)
 other=$(grep -vc '^Java_com_oell_engine_GGUFEngine_' "$TMP/oell_syms.txt" || true)
-echo "  fonctions JNI : $jni (attendu 7) ; autres symboles exportés : $other (attendu 0)"
-[ "$jni" -eq 7 ] || { echo "ERREUR : le nombre de fonctions JNI exportées n'est pas 7"; fail=1; }
+echo "  fonctions JNI : $jni (attendu 10) ; autres symboles exportés : $other (attendu 0)"
+[ "$jni" -eq 10 ] || { echo "ERREUR : le nombre de fonctions JNI exportées n'est pas 10"; fail=1; }
 if [ "$other" -ne 0 ]; then
   echo "ERREUR : symboles exportés inattendus :"
   grep -v '^Java_com_oell_engine_GGUFEngine_' "$TMP/oell_syms.txt" | head -10 | sed 's/^/  /'

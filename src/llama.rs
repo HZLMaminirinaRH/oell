@@ -1022,6 +1022,10 @@ fn rate(tokens: u32, ms: f64) -> f64 {
 }
 
 impl Backend for LlamaBackend {
+    fn unload_vision(&mut self) {
+        self.unload_projector();
+    }
+
     fn cost_model(&self) -> Option<crate::policy::CostModel> {
         Some(crate::policy::CostModel::gemma4_e4b())
     }

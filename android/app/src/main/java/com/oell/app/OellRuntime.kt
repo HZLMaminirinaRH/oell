@@ -3,6 +3,10 @@ package com.oell.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -10,11 +14,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.oell.engine.ChatMessage
 import com.oell.engine.GGUFEngine
+import com.oell.engine.GenOutcome
 import com.oell.engine.Role
 import com.oell.engine.StorageManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -43,10 +50,14 @@ object OellRuntime {
     private const val KEY_MMPROJ_NAME = "mmproj_name"
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val MAX_TOKENS = 768
+    private const val STREAM_PERIOD_MS = 60L
+    private const val THERMAL_PERIOD_MS = 3000L
+    private const val THERMAL_FORECAST_S = 10
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var appContext: Context? = null
     private var engine: GGUFEngine? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     var status by mutableStateOf(EngineStatus.IDLE)
         private set
@@ -65,6 +76,15 @@ object OellRuntime {
     var chatError by mutableStateOf<String?>(null)
         private set
     var exportInfo by mutableStateOf<String?>(null)
+        private set
+    /** Texte de la réponse en cours de génération (rafraîchi ≈ 16 fois par seconde). */
+    var streamingText by mutableStateOf("")
+        private set
+    /** Mesures de la dernière réponse : débit, durée, pauses thermiques, raison d'arrêt. */
+    var lastStats by mutableStateOf<GenOutcome?>(null)
+        private set
+    /** L'appareil chauffe : le débit est volontairement réduit. */
+    var thermalHot by mutableStateOf(false)
         private set
     val messages = mutableStateListOf<ChatMessage>()
 
@@ -214,18 +234,65 @@ object OellRuntime {
         val clean = text.trim()
         if (status != EngineStatus.READY || generating || clean.isEmpty()) return
         chatError = null
+        lastStats = null
+        streamingText = ""
         messages.add(ChatMessage(Role.USER, clean))
         generating = true
+        sampleThermal(e)
+        val thermalWatch = scope.launch {
+            while (isActive) {
+                delay(THERMAL_PERIOD_MS)
+                sampleThermal(e)
+            }
+        }
         scope.launch {
             val history = buildList {
                 add(ChatMessage(Role.SYSTEM, SYSTEM_PROMPT))
                 addAll(messages)
             }
-            e.generate(history, MAX_TOKENS)
-                .onSuccess { answer -> if (answer.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, answer.trim())) }
+            val shown = StringBuilder()
+            var lastPost = 0L
+            val result = e.generateStream(history, MAX_TOKENS) { piece ->
+                shown.append(piece)
+                val now = SystemClock.uptimeMillis()
+                if (now - lastPost >= STREAM_PERIOD_MS) {
+                    lastPost = now
+                    val snapshot = shown.toString()
+                    mainHandler.post { streamingText = snapshot }
+                }
+                true
+            }
+            thermalWatch.cancel()
+            thermalHot = false
+            result
+                .onSuccess { outcome ->
+                    if (outcome.text.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, outcome.text.trim()))
+                    lastStats = outcome
+                    if (outcome.tooHot) chatError = "Génération arrêtée : l'appareil est trop chaud. Laissez-le refroidir."
+                }
                 .onFailure { chatError = it.message ?: it.javaClass.simpleName }
+            streamingText = ""
             generating = false
         }
+    }
+
+    /** Poursuit une réponse coupée par le plafond de jetons. */
+    fun continueAnswer() = send("Continue ta réponse exactement où elle s'est arrêtée, sans répéter ce qui précède.")
+
+    /** Transmet au moteur la mesure thermique d'Android : il ralentit puis s'arrête si l'appareil devient trop chaud. */
+    private fun sampleThermal(e: GGUFEngine) {
+        runCatching {
+            val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val status = pm.currentThermalStatus
+            val headroom = pm.getThermalHeadroom(THERMAL_FORECAST_S) // NaN si le téléphone ne la fournit pas
+            e.setThermal(status, headroom)
+            thermalHot = status >= PowerManager.THERMAL_STATUS_MODERATE || (!headroom.isNaN() && headroom >= 0.7f)
+        }
+    }
+
+    /** Demande du système (manque de mémoire, application en arrière-plan) : libère le projecteur de vision résident. */
+    fun onTrimMemory() {
+        engine?.trimMemory()
     }
 
     /** Bouton « Arrêter » : interrompt la génération (le natif rend ce qu'il a produit jusque-là). */
@@ -235,6 +302,8 @@ object OellRuntime {
 
     fun clearChat() {
         messages.clear()
+        lastStats = null
+        streamingText = ""
         chatError = null
         exportInfo = null
     }

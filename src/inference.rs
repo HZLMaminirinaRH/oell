@@ -36,6 +36,8 @@ pub enum StopReason {
     MaxTokens,
     Cancelled,
     Guard,
+    /// Arrêt décidé par la régulation thermique (état critique de l'appareil).
+    Thermal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

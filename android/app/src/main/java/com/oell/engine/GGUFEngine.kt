@@ -15,6 +15,28 @@ enum class Role(val wire: String) { SYSTEM("system"), USER("user"), ASSISTANT("a
 
 data class ChatMessage(val role: Role, val content: String)
 
+/** Reçoit le texte au fil de la génération ; rendre `false` l'interrompt. Appelé par le natif, sur le thread d'inférence. */
+fun interface TokenListener {
+    fun onToken(piece: String): Boolean
+}
+
+/** Issue d'une génération : texte final, raison d'arrêt et mesures. */
+data class GenOutcome(
+    val text: String,
+    /** EndOfTurn, MaxTokens, Cancelled, Guard (boucle de répétition) ou Thermal (appareil trop chaud). */
+    val stop: String,
+    val promptTokens: Int,
+    val generatedTokens: Int,
+    val seconds: Double,
+    val pausedSeconds: Double,
+    val tokPerS: Double,
+    val loop: Boolean,
+) {
+    /** La réponse a été coupée par le plafond de jetons : elle peut être poursuivie. */
+    val truncated: Boolean get() = stop == "MaxTokens"
+    val tooHot: Boolean get() = stop == "Thermal"
+}
+
 /**
  * Façade Kotlin du moteur natif (liboell_core).
  *
@@ -67,6 +89,40 @@ class GGUFEngine(context: Context) : AutoCloseable {
     suspend fun generate(messages: List<ChatMessage>, maxTokens: Int = 1024): Result<String> =
         withContext(dispatcher) { attempt { nativeGenerateChat(requireHandle(), toJson(messages), maxTokens) } }
 
+    /**
+     * Génération en flux : [onPiece] reçoit chaque morceau de texte dès qu'il est produit (sur le thread d'inférence) ;
+     * rendre `false` interrompt. Rend le texte final et les mesures (débit, pauses thermiques, raison d'arrêt).
+     */
+    suspend fun generateStream(
+        messages: List<ChatMessage>,
+        maxTokens: Int = 1024,
+        onPiece: (String) -> Boolean,
+    ): Result<GenOutcome> =
+        withContext(dispatcher) {
+            attempt {
+                val json = nativeGenerateChatStream(requireHandle(), toJson(messages), maxTokens, TokenListener(onPiece))
+                parseOutcome(json)
+            }
+        }
+
+    /**
+     * À appeler depuis onTrimMemory : libère le projecteur de vision s'il est résident (il se recharge tout seul au
+     * prochain tour avec image). Sans effet pendant une génération ; rend `true` si la demande a été traitée.
+     */
+    fun trimMemory(): Boolean {
+        val h = handle
+        return h != 0L && nativeUnloadVision(h)
+    }
+
+    /**
+     * Mesure thermique d'Android (statut, marge prévisionnelle ; NaN si absente) : la génération en cours ralentit,
+     * voire s'arrête, quand l'appareil chauffe. Thread-safe, sans attente.
+     */
+    fun setThermal(status: Int, headroom: Float) {
+        val h = handle
+        if (h != 0L) nativeSetThermal(h, status, headroom)
+    }
+
     /** Compatibilité avec l'ancienne API : un seul tour. */
     suspend fun generateDirectResponse(prompt: String, systemPrompt: String = "", maxTokens: Int = 1024): Result<String> =
         withContext(dispatcher) { attempt { nativeGenerateText(requireHandle(), prompt, systemPrompt, maxTokens) } }
@@ -96,6 +152,20 @@ class GGUFEngine(context: Context) : AutoCloseable {
 
     private fun requireHandle(): Long = handle.also { check(it != 0L) { "Moteur oell non chargé" } }
 
+    private fun parseOutcome(json: String): GenOutcome =
+        JSONObject(json).let {
+            GenOutcome(
+                text = it.getString("text"),
+                stop = it.getString("stop"),
+                promptTokens = it.optInt("promptTokens"),
+                generatedTokens = it.optInt("generatedTokens"),
+                seconds = it.optDouble("seconds", 0.0),
+                pausedSeconds = it.optDouble("pausedSeconds", 0.0),
+                tokPerS = it.optDouble("tokPerS", 0.0),
+                loop = it.optBoolean("loop"),
+            )
+        }
+
     private fun toJson(messages: List<ChatMessage>): String =
         JSONArray().also { arr ->
             messages.forEach { arr.put(JSONObject().put("role", it.role.wire).put("content", it.content)) }
@@ -106,6 +176,9 @@ class GGUFEngine(context: Context) : AutoCloseable {
     private external fun nativeGenerateText(handle: Long, prompt: String, systemPrompt: String, maxTokens: Int): String
     private external fun nativeGenerateChat(handle: Long, messagesJson: String, maxTokens: Int): String
     private external fun nativeAnalyzeImage(handle: Long, imageBytes: ByteArray, prompt: String): String
+    private external fun nativeGenerateChatStream(handle: Long, messagesJson: String, maxTokens: Int, listener: TokenListener): String
+    private external fun nativeUnloadVision(handle: Long): Boolean
+    private external fun nativeSetThermal(handle: Long, status: Int, headroom: Float)
     private external fun nativeCancel(handle: Long)
     private external fun nativeFreeEngine(handle: Long)
 
