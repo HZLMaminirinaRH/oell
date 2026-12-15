@@ -125,6 +125,96 @@ pub fn neutralize(text: &str) -> Cow<'_, str> {
     Cow::Owned(s)
 }
 
+// ── Gemma 1 à 3 : gabarit « classique » et détection de la famille du modèle ──
+
+/// Famille de gabarit de conversation, déduite du **vocabulaire** du modèle chargé (jamais de
+/// son nom de fichier).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatFormat {
+    /// Gemma 4 : `<|turn>rôle\n…<turn|>\n`, avec un vrai rôle `system` ([`Gemma4Template`]).
+    Gemma4,
+    /// Gemma 1 à 3 : `<start_of_turn>rôle\n…<end_of_turn>\n`, sans rôle `system`
+    /// ([`GemmaClassicTemplate`]).
+    GemmaClassic,
+}
+
+impl ChatFormat {
+    /// Marqueur d'ouverture de tour : un jeton de contrôle unique du vocabulaire de la famille.
+    pub fn turn_open(self) -> &'static str {
+        match self {
+            ChatFormat::Gemma4 => "<|turn>",
+            ChatFormat::GemmaClassic => "<start_of_turn>",
+        }
+    }
+
+    /// Déduit la famille du vocabulaire : `is_control_token(texte)` répond `true` si `texte` est un
+    /// jeton de contrôle unique du modèle. Gemma 4 est testé en premier, au cas où son vocabulaire
+    /// conserverait aussi les anciens jetons. `None` : famille inconnue.
+    pub fn detect(is_control_token: impl Fn(&str) -> bool) -> Option<ChatFormat> {
+        if is_control_token(ChatFormat::Gemma4.turn_open()) {
+            Some(ChatFormat::Gemma4)
+        } else if is_control_token(ChatFormat::GemmaClassic.turn_open()) {
+            Some(ChatFormat::GemmaClassic)
+        } else {
+            None
+        }
+    }
+
+    /// Rend la conversation dans le gabarit de la famille (`include_bos` : voir
+    /// [`Gemma4Template::render`]).
+    pub fn render(self, msgs: &[Message], include_bos: bool) -> String {
+        match self {
+            ChatFormat::Gemma4 => Gemma4Template::default().render(msgs, include_bos),
+            ChatFormat::GemmaClassic => GemmaClassicTemplate.render(msgs, include_bos),
+        }
+    }
+}
+
+/// Gabarit des Gemma 1 à 3 : `<start_of_turn>rôle\n…<end_of_turn>\n`, réponses en rôle `model`.
+///
+/// Ces modèles n'ont pas de rôle `system` : la consigne système (message `system`, sinon
+/// [`DEFAULT_SYSTEM`]) ouvre le **premier tour `user`**, séparée du message par une ligne vide.
+/// C'est le rendu de la documentation Google et du gabarit de llama.cpp (`LLM_CHAT_TEMPLATE_GEMMA`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GemmaClassicTemplate;
+
+impl GemmaClassicTemplate {
+    /// `include_bos` : mêmes règles que [`Gemma4Template::render`].
+    pub fn render(&self, msgs: &[Message], include_bos: bool) -> String {
+        let mut out = String::new();
+        if include_bos {
+            out.push_str("<bos>");
+        }
+        let system = msgs
+            .iter()
+            .find(|m| m.role == Role::System && !m.content.trim().is_empty())
+            .map_or(DEFAULT_SYSTEM, |m| m.content.trim());
+        // Consigne à fusionner dans le premier tour « user » ; sans tour « user », elle ouvre
+        // elle-même la conversation (jamais perdue).
+        let mut pending = Some(system);
+        if !msgs.iter().any(|m| m.role == Role::User) {
+            out.push_str("<start_of_turn>user\n");
+            out.push_str(system);
+            out.push_str("<end_of_turn>\n");
+            pending = None;
+        }
+        for m in msgs.iter().filter(|m| m.role != Role::System) {
+            out.push_str("<start_of_turn>");
+            out.push_str(m.role.tag());
+            out.push('\n');
+            if let (Role::User, Some(s)) = (m.role, pending) {
+                out.push_str(s);
+                out.push_str("\n\n");
+                pending = None;
+            }
+            out.push_str(m.content.trim());
+            out.push_str("<end_of_turn>\n");
+        }
+        out.push_str("<start_of_turn>model\n");
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

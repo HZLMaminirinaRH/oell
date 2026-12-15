@@ -1029,6 +1029,26 @@ impl Backend for LlamaBackend {
     fn cost_model(&self) -> Option<crate::policy::CostModel> {
         Some(crate::policy::CostModel::gemma4_e4b())
     }
+
+    /// Gabarit de la famille reconnue dans le vocabulaire du modèle chargé : Gemma 1 à 3
+    /// (`<start_of_turn>`). `None` (Gemma 4, famille inconnue, aucun modèle) → repli sur
+    /// `template::Gemma4Template`, rendu inchangé.
+    fn render_chat(&self, msgs: &[crate::template::Message]) -> Option<String> {
+        use crate::template::{ChatFormat, GemmaClassicTemplate};
+        let model = self.model.as_ref()?;
+        // Un marqueur est un jeton de contrôle s'il se tokenise en un seul jeton dont le texte
+        // est lui-même (le vocabulaire le connaît, il n'est pas découpé en morceaux).
+        let is_control = |marker: &str| {
+            let ids = model.tokenize(marker, false, true).unwrap_or_default();
+            ids.len() == 1 && model.piece_lossy(ids[0], true).is_some_and(|(s, _)| s == marker)
+        };
+        match ChatFormat::detect(is_control) {
+            // `false` : le BOS est ajouté par la tokenisation (`add_special`), comme pour Gemma 4.
+            Some(ChatFormat::GemmaClassic) => Some(GemmaClassicTemplate.render(msgs, false)),
+            _ => None,
+        }
+    }
+
     fn load_model(&mut self, fd: OwnedFd) -> Result<(), OellError> {
         if self.model.is_some() {
             return Err(OellError::Backend("un modèle est déjà chargé".into()));
