@@ -153,6 +153,21 @@ jobs:
             echo "::warning::Secret OELL_DEBUG_KEYSTORE_B64 absent : clé de debug éphémère (l'APK ne se mettra pas à jour par-dessus le précédent)."
           fi
 
+      # Données de langue de Tesseract (Apache 2.0), épinglées par commit et par empreinte : elles entrent dans l'APK
+      # (assets) pour que la lecture des documents fonctionne hors ligne.
+      - name: Données Tesseract (fra, eng ; tessdata_best)
+        run: |
+          set -eu
+          dest=android/app/src/main/assets/tessdata
+          mkdir -p "$dest"
+          base=https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec
+          fetch() {
+            curl -fsSL --retry 3 -o "$dest/$1.traineddata" "$base/$1.traineddata"
+            echo "$2  $dest/$1.traineddata" | sha256sum -c -
+          }
+          fetch fra 907743d98915c91a3906dfbf6e48b97598346698fe53aaa797e1a064ffcac913
+          fetch eng 8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba
+
       - name: Tests unitaires Kotlin et APK debug
         working-directory: android
         run: gradle --no-daemon testDebugUnitTest assembleDebug

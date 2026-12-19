@@ -16,6 +16,7 @@ pub mod inference;
 #[cfg(feature = "llama")]
 pub mod llama;
 pub mod model;
+pub mod ocrprep;
 pub mod policy;
 pub mod template;
 pub mod thermal;
@@ -31,7 +32,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use jni::objects::{JByteArray, JObject, JString, JValue};
+use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use serde::Deserialize;
@@ -355,6 +356,42 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeCancel(_env: JNIEnv
 #[no_mangle]
 pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeFreeEngine(_env: JNIEnv, _this: JObject, handle: jlong) {
     unregister(handle);
+}
+
+// ───────────────────────────── OCR : prétraitement des photos de documents ─────────────────────────────
+// Classe Kotlin : com.oell.engine.OcrPrep (méthode `external` statique → `JClass`).
+
+/// Corrige l'éclairage et redresse le texte d'une photo en niveaux de gris (`width × height` octets, ligne par ligne).
+/// Le résultat est écrit dans `dst` (même taille) ; renvoie l'inclinaison corrigée, en degrés.
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_OcrPrep_nativePrepare(
+    mut env: JNIEnv,
+    _class: JClass,
+    src: JByteArray,
+    width: jint,
+    height: jint,
+    dst: JByteArray,
+) -> jfloat {
+    guarded(&mut env, 0.0, |env| {
+        let (w, h) = ocrprep::check_dims(width, height)?; // taille vérifiée AVANT toute copie
+        let expected = w * h;
+        for (name, array) in [("source", &src), ("destination", &dst)] {
+            let len = env
+                .get_array_length(array)
+                .map_err(|e| OellError::InvalidArgument(format!("tableau {name} illisible : {e}")))?;
+            if usize::try_from(len).ok() != Some(expected) {
+                return Err(OellError::InvalidArgument(format!("tableau {name} de {len} octets pour {w}×{h} px")));
+            }
+        }
+        let gray = env
+            .convert_byte_array(&src)
+            .map_err(|e| OellError::InvalidArgument(format!("tableau source illisible : {e}")))?;
+        let prepared = ocrprep::prepare(&gray, w, h)?;
+        let out: Vec<i8> = prepared.pixels.iter().map(|&b| b as i8).collect();
+        env.set_byte_array_region(&dst, 0, &out)
+            .map_err(|e| OellError::InvalidArgument(format!("tableau destination non écrit : {e}")))?;
+        Ok(prepared.angle_deg)
+    })
 }
 
 #[cfg(test)]

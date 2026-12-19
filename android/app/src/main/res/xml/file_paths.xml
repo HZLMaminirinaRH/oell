@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Photos prises depuis l'écran Vision : cache privé de l'application, jamais exposé en dehors du FileProvider. -->
+    <cache-path name="vision" path="vision/" />
+</paths>

@@ -1,0 +1,48 @@
+package com.oell.engine
+
+/**
+ * Consignes données à Gemma pour travailler sur un texte lu par OCR. Le texte est envoyé seul, sans image : c'est
+ * rapide (pas d'encodeur de vision) et cela ne chauffe pas comme l'analyse d'une image.
+ */
+object DocumentPrompts {
+    /** Longueur maximale du texte transmis : il doit tenir dans le contexte avec la consigne et la réponse. */
+    const val MAX_CHARS = 3000
+
+    /** Fenêtre dans laquelle on cherche une fin de ligne avant de se rabattre sur une fin de mot. */
+    private const val LINE_WINDOW = 400
+
+    enum class Task(val instruction: String) {
+        SUMMARY("Résume-le en français, en cinq phrases au plus."),
+        EXPLAIN("Explique-le simplement en français, point par point."),
+    }
+
+    /** [keptChars] caractères sur [totalChars] sont transmis à Gemma. */
+    class Built(val prompt: String, val keptChars: Int, val totalChars: Int) {
+        val truncated: Boolean get() = keptChars < totalChars
+    }
+
+    fun build(text: String, task: Task): Built {
+        val clean = text.trim()
+        val kept = truncate(clean, MAX_CHARS)
+        val note = if (kept.length < clean.length) "\n[Texte coupé : ${kept.length} caractères sur ${clean.length}.]" else ""
+        val prompt = "Voici un texte lu par reconnaissance de caractères sur une photo. Il peut contenir des erreurs " +
+            "de lecture : corrige-les sans les commenter, et écris « illisible » à la place d'un mot que tu ne peux pas " +
+            "deviner. ${task.instruction} Réponds en texte brut, sans Markdown ni LaTeX.\n\n---\n$kept$note\n---"
+        return Built(prompt, kept.length, clean.length)
+    }
+
+    /** Coupe [text] à [max] caractères au plus, de préférence en fin de ligne, sinon en fin de mot. */
+    fun truncate(text: String, max: Int): String {
+        if (text.length <= max) return text
+        var end = max
+        val lineBreak = text.lastIndexOf('\n', end)
+        if (lineBreak > 0 && lineBreak >= end - LINE_WINDOW) {
+            end = lineBreak
+        } else {
+            val space = text.lastIndexOf(' ', end)
+            if (space > 0) end = space
+        }
+        if (end > 0 && text[end - 1].isHighSurrogate()) end -= 1
+        return text.substring(0, end).trimEnd()
+    }
+}

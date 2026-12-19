@@ -15,6 +15,7 @@ import com.oell.app.ui.screens.CopyrightScreen
 import com.oell.app.ui.screens.HomeScreen
 import com.oell.app.ui.screens.ModelsScreen
 import com.oell.app.ui.screens.PlaceholderScreen
+import com.oell.app.ui.screens.VisionScreen
 import com.oell.app.ui.theme.OellBackground
 import com.oell.app.ui.theme.OellTheme
 
@@ -40,7 +41,11 @@ fun OellApp() {
                 Routes.HOME -> HomeScreen(onNavigate = { route = it })
                 Routes.COPYRIGHT -> CopyrightScreen(onBack = back)
                 Routes.CHAT -> ChatScreen(onBack = back, onOpenModels = { route = Routes.MODELS })
-                Routes.VISION -> PlaceholderScreen("Vision", "Voyez. Comprenez. Interagissez.", back)
+                Routes.VISION -> VisionScreen(
+                    onBack = back,
+                    onOpenChat = { route = Routes.CHAT },
+                    onOpenModels = { route = Routes.MODELS },
+                )
                 Routes.MEMORY -> PlaceholderScreen("Mémoire", "Vos connaissances. Toujours avec vous.", back)
                 Routes.MODELS -> ModelsScreen(onBack = back)
                 else -> HomeScreen(onNavigate = { route = it })
