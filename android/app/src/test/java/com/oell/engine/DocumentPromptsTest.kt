@@ -12,7 +12,7 @@ class DocumentPromptsTest {
         assertFalse(built.truncated)
         assertEquals(17, built.keptChars)
         assertEquals(17, built.totalChars)
-        assertTrue(built.prompt.contains("---\nBonjour le monde.\n---"))
+        assertTrue(built.prompt.endsWith("TEXTE LU :\nBonjour le monde."))
         assertTrue(built.prompt.contains("Résume-le"))
     }
 
@@ -48,7 +48,16 @@ class DocumentPromptsTest {
         assertTrue(built.prompt.length < PROMPT_BOUND)
     }
 
+    @Test
+    fun bothTasksForbidInventingInformation() {
+        for (task in DocumentPrompts.Task.values()) {
+            val prompt = DocumentPrompts.build("Un texte.", task).prompt
+            assertTrue(prompt.contains("N'ajoute aucune information qui n'est pas dans le texte"))
+            assertTrue(prompt.contains("sans Markdown ni LaTeX"))
+        }
+    }
+
     private companion object {
-        const val PROMPT_BOUND = 3600
+        const val PROMPT_BOUND = 3700
     }
 }

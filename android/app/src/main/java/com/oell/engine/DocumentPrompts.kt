@@ -12,7 +12,7 @@ object DocumentPrompts {
     private const val LINE_WINDOW = 400
 
     enum class Task(val instruction: String) {
-        SUMMARY("Résume-le en français, en cinq phrases au plus."),
+        SUMMARY("Résume-le en français, en cinq phrases au plus, en recopiant les montants et les dates exactement comme ils sont écrits."),
         EXPLAIN("Explique-le simplement en français, point par point."),
     }
 
@@ -25,9 +25,10 @@ object DocumentPrompts {
         val clean = text.trim()
         val kept = truncate(clean, MAX_CHARS)
         val note = if (kept.length < clean.length) "\n[Texte coupé : ${kept.length} caractères sur ${clean.length}.]" else ""
-        val prompt = "Voici un texte lu par reconnaissance de caractères sur une photo. Il peut contenir des erreurs " +
-            "de lecture : corrige-les sans les commenter, et écris « illisible » à la place d'un mot que tu ne peux pas " +
-            "deviner. ${task.instruction} Réponds en texte brut, sans Markdown ni LaTeX.\n\n---\n$kept$note\n---"
+        val prompt = "Voici un texte lu par reconnaissance de caractères sur une photo. Il peut contenir des erreurs de " +
+            "lecture, et les passages manuscrits sont souvent illisibles : ignore-les. ${task.instruction} " +
+            "N'ajoute aucune information qui n'est pas dans le texte : ne déduis ni date précise, ni nom, ni chiffre. " +
+            "Réponds en texte brut, sans Markdown ni LaTeX, sans recopier ces consignes ni le texte.\n\nTEXTE LU :\n$kept$note"
         return Built(prompt, kept.length, clean.length)
     }
 
