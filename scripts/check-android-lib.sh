@@ -34,12 +34,16 @@ fi
 echo "== symboles exportés =="
 "$NM" -D --defined-only "$SO" | awk '$2=="T" {print $3}' > "$TMP/oell_syms.txt"
 jni=$(grep -c '^Java_com_oell_engine_GGUFEngine_' "$TMP/oell_syms.txt" || true)
-other=$(grep -vc '^Java_com_oell_engine_GGUFEngine_' "$TMP/oell_syms.txt" || true)
-echo "  fonctions JNI : $jni (attendu 10) ; autres symboles exportés : $other (attendu 0)"
+# Prétraitement des photos pour l'OCR (src/ocrprep.rs) : une seule fonction JNI, dans sa propre classe Kotlin (OcrPrep).
+ocr=$(grep -c '^Java_com_oell_engine_OcrPrep_nativePrepare$' "$TMP/oell_syms.txt" || true)
+KNOWN='^(Java_com_oell_engine_GGUFEngine_|Java_com_oell_engine_OcrPrep_nativePrepare$)'
+other=$(grep -vcE "$KNOWN" "$TMP/oell_syms.txt" || true)
+echo "  fonctions JNI : $jni (attendu 10) ; prétraitement OCR : $ocr (attendu 1) ; autres symboles exportés : $other (attendu 0)"
 [ "$jni" -eq 10 ] || { echo "ERREUR : le nombre de fonctions JNI exportées n'est pas 10"; fail=1; }
+[ "$ocr" -eq 1 ] || { echo "ERREUR : OcrPrep_nativePrepare n'est pas exportée exactement une fois"; fail=1; }
 if [ "$other" -ne 0 ]; then
   echo "ERREUR : symboles exportés inattendus :"
-  grep -v '^Java_com_oell_engine_GGUFEngine_' "$TMP/oell_syms.txt" | head -10 | sed 's/^/  /'
+  grep -vE "$KNOWN" "$TMP/oell_syms.txt" | head -10 | sed 's/^/  /'
   fail=1
 fi
 
