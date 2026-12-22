@@ -17,6 +17,7 @@ import com.oell.engine.GGUFEngine
 import com.oell.engine.GenOutcome
 import com.oell.engine.Role
 import com.oell.engine.StorageManager
+import com.oell.engine.SystemPrompts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,14 +41,15 @@ data class PickedFile(val name: String, val sizeBytes: Long)
  * - Le projecteur de vision (≈ 1 Go) est copié dans le stockage privé, car libmtmd le charge par chemin.
  */
 object OellRuntime {
-    const val SYSTEM_PROMPT =
-        "Tu es OELL, un assistant d'intelligence artificielle local. Réponds en français, de façon claire et concise."
+    /** Consigne de base ; le texte épinglé par l'utilisateur (écran Mémoire) y est ajouté, voir [profile]. */
+    const val SYSTEM_PROMPT = SystemPrompts.BASE
 
     private const val PREFS = "oell"
     private const val KEY_MODEL_URI = "model_uri"
     private const val KEY_MODEL_NAME = "model_name"
     private const val KEY_MODEL_SIZE = "model_size"
     private const val KEY_MMPROJ_NAME = "mmproj_name"
+    private const val KEY_PROFILE = "profile"
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val MAX_TOKENS = 768
     private const val STREAM_PERIOD_MS = 60L
@@ -88,11 +90,16 @@ object OellRuntime {
         private set
     val messages = mutableStateListOf<ChatMessage>()
 
+    /** Texte épinglé par l'utilisateur (écran Mémoire) : ajouté au message système de chaque conversation, jamais élagué. */
+    var profile by mutableStateOf("")
+        private set
+
     fun init(context: Context) {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
         val uri = prefs.getString(KEY_MODEL_URI, null)?.let(Uri::parse)
         val stillGranted = uri != null && ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
         if (stillGranted) {
@@ -102,6 +109,14 @@ object OellRuntime {
         if (copy.exists()) {
             mmproj = PickedFile(prefs.getString(KEY_MMPROJ_NAME, null) ?: MMPROJ_FILE, copy.length())
         }
+    }
+
+    /** Enregistre le texte épinglé (nettoyé et limité à [SystemPrompts.MAX_PROFILE_CHARS]) ; un texte vide le retire. */
+    fun saveProfile(text: String) {
+        val ctx = appContext ?: return
+        val clean = SystemPrompts.cleanProfile(text)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PROFILE, clean).apply()
+        profile = clean
     }
 
     // ───────────── Choix des fichiers ─────────────
@@ -247,7 +262,7 @@ object OellRuntime {
         }
         scope.launch {
             val history = buildList {
-                add(ChatMessage(Role.SYSTEM, SYSTEM_PROMPT))
+                add(ChatMessage(Role.SYSTEM, SystemPrompts.compose(profile)))
                 addAll(messages)
             }
             val shown = StringBuilder()

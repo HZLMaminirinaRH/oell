@@ -13,8 +13,8 @@ import androidx.compose.ui.Modifier
 import com.oell.app.ui.screens.ChatScreen
 import com.oell.app.ui.screens.CopyrightScreen
 import com.oell.app.ui.screens.HomeScreen
+import com.oell.app.ui.screens.MemoryScreen
 import com.oell.app.ui.screens.ModelsScreen
-import com.oell.app.ui.screens.PlaceholderScreen
 import com.oell.app.ui.screens.VisionScreen
 import com.oell.app.ui.theme.OellBackground
 import com.oell.app.ui.theme.OellTheme
@@ -46,7 +46,7 @@ fun OellApp() {
                     onOpenChat = { route = Routes.CHAT },
                     onOpenModels = { route = Routes.MODELS },
                 )
-                Routes.MEMORY -> PlaceholderScreen("Mémoire", "Vos connaissances. Toujours avec vous.", back)
+                Routes.MEMORY -> MemoryScreen(onBack = back)
                 Routes.MODELS -> ModelsScreen(onBack = back)
                 else -> HomeScreen(onNavigate = { route = it })
             }
