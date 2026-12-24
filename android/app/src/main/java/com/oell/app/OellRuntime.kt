@@ -51,6 +51,7 @@ object OellRuntime {
     private const val KEY_MMPROJ_NAME = "mmproj_name"
     private const val KEY_PROFILE = "profile"
     private const val MMPROJ_FILE = "mmproj.gguf"
+    private const val KEY_SPEAK = "speak"
     private const val MAX_TOKENS = 768
     private const val STREAM_PERIOD_MS = 60L
     private const val THERMAL_PERIOD_MS = 3000L
@@ -89,6 +90,10 @@ object OellRuntime {
     var thermalHot by mutableStateOf(false)
         private set
     val messages = mutableStateListOf<ChatMessage>()
+    /** Lecture des réponses à voix haute (choix mémorisé). */
+    var speakReplies by mutableStateOf(false)
+        private set
+    private var speaker: Speaker? = null
     /** Le projecteur de vision est chargé et correspond au modèle. */
     var visionReady by mutableStateOf(false)
         private set
@@ -108,6 +113,11 @@ object OellRuntime {
         appContext = ctx
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
+        speakReplies = prefs.getBoolean(KEY_SPEAK, false)
+        speaker = Speaker(ctx) { problem ->
+            speakReplies = false
+            chatError = problem
+        }.also { it.enabled = speakReplies }
         val uri = prefs.getString(KEY_MODEL_URI, null)?.let(Uri::parse)
         val stillGranted = uri != null && ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
         if (stillGranted) {
@@ -125,6 +135,13 @@ object OellRuntime {
         val clean = SystemPrompts.cleanProfile(text)
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PROFILE, clean).apply()
         profile = clean
+    }
+
+    fun toggleSpeech() {
+        val ctx = appContext ?: return
+        speakReplies = !speakReplies
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SPEAK, speakReplies).apply()
+        speaker?.enabled = speakReplies
     }
 
     // ───────────── Choix des fichiers ─────────────
@@ -245,6 +262,7 @@ object OellRuntime {
     }
 
     private fun unloadEngine() {
+        speaker?.stop()
         engine?.close()
         engine = null
         visionReady = false
@@ -301,6 +319,8 @@ object OellRuntime {
         lastStats = null
         streamingText = start
         generating = true
+        // Une reprise se lit à la suite, sans relire ni couper le début.
+        val voice = speaker?.begin(start.length, flush = previous == null) ?: 0
         sampleThermal(e)
         val thermalWatch = scope.launch {
             while (isActive) {
@@ -324,7 +344,10 @@ object OellRuntime {
                 if (now - lastPost >= STREAM_PERIOD_MS) {
                     lastPost = now
                     val snapshot = shown.toString()
-                    mainHandler.post { streamingText = snapshot }
+                    mainHandler.post {
+                        streamingText = snapshot
+                        speaker?.feed(voice, snapshot)
+                    }
                 }
                 true
             }
@@ -339,6 +362,7 @@ object OellRuntime {
                     val kept = if (outcome.truncated) full else full.trimEnd()
                     if (kept.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, kept))
                     lastStats = outcome
+                    speaker?.feed(voice, shown.toString(), last = true)
                     if (outcome.tooHot) chatError = "Génération arrêtée : l'appareil est trop chaud. Laissez-le refroidir."
                 }
                 .onFailure {
@@ -369,10 +393,12 @@ object OellRuntime {
 
     /** Bouton « Arrêter » : interrompt la génération (le natif rend ce qu'il a produit jusque-là). */
     fun stop() {
+        speaker?.stop()
         engine?.cancelGeneration()
     }
 
     fun clearChat() {
+        speaker?.stop()
         messages.clear()
         lastStats = null
         streamingText = ""

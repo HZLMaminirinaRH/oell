@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Android 11 et plus : sans cette déclaration, la synthèse vocale installée reste invisible à l'application. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- allowBackup=false : ni le modèle, ni le projecteur, ni les conversations ne partent dans une sauvegarde. -->
     <application
         android:allowBackup="false"

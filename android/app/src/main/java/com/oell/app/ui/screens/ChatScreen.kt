@@ -92,12 +92,16 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 Text(text = it, style = OellType.cardSubtitle)
             }
-            if (messages.isNotEmpty() && !generating) {
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (messages.isNotEmpty() && !generating) {
                     GlassButton(text = "Effacer", onClick = OellRuntime::clearChat)
                     GlassButton(text = "Exporter", onClick = OellRuntime::exportConversation)
                 }
+                GlassButton(
+                    text = if (OellRuntime.speakReplies) "Voix 🔊" else "Voix 🔇",
+                    onClick = OellRuntime::toggleSpeech,
+                )
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom) {
