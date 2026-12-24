@@ -97,6 +97,41 @@ pub fn fit_messages(
     Ok(msgs)
 }
 
+/// Prépare la reprise d'une réponse coupée. `msgs` est l'historique **sans** cette réponse : il est ajusté au
+/// budget diminué de ce qu'elle occupe. Au-delà de la moitié du budget (ou de la place laissée par le message
+/// système et la question), seule sa fin est gardée. Rend l'historique et la partie de la réponse à recopier.
+pub fn fit_resume<'a>(
+    msgs: Vec<Message>,
+    reply: &'a str,
+    budget: u32,
+    count: &dyn Fn(&str) -> u32,
+) -> Result<(Vec<Message>, &'a str), OellError> {
+    let last_user = msgs.iter().rposition(|m| m.role == Role::User);
+    let fixed = msgs
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| m.role == Role::System || Some(*i) == last_user)
+        .map(|(_, m)| count(&m.content).saturating_add(PER_MESSAGE_OVERHEAD))
+        .fold(PER_MESSAGE_OVERHEAD, u32::saturating_add);
+    let limit = (budget / 2).min(budget.saturating_sub(fixed));
+    if limit == 0 {
+        return Err(OellError::PromptTooLong { tokens: fixed.saturating_add(count(reply)), budget });
+    }
+    let kept = tail_within(reply, limit, count);
+    let fitted = fit_messages(msgs, budget - count(kept), count)?;
+    Ok((fitted, kept))
+}
+
+/// Plus longue fin de `s` tenant dans `limit` jetons (dichotomie sur les frontières de caractères).
+fn tail_within<'a>(s: &'a str, limit: u32, count: &dyn Fn(&str) -> u32) -> &'a str {
+    if count(s) <= limit {
+        return s;
+    }
+    let starts: Vec<usize> = s.char_indices().map(|(i, _)| i).chain(std::iter::once(s.len())).collect();
+    let first = starts.partition_point(|&i| count(&s[i..]) > limit);
+    starts.get(first).map_or("", |&i| &s[i..])
+}
+
 // ───────────────────────── détection de boucles ─────────────────────────
 
 const SUFFIX_CHARS: usize = 64;

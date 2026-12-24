@@ -19,9 +19,11 @@ use crate::adaptive::{Controller, Decision, Observation};
 use crate::backend::Backend;
 use crate::device::{Device, MB};
 use crate::error::OellError;
-use crate::inference::{fit_messages, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW};
+use crate::inference::{
+    fit_messages, fit_resume, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW,
+};
 use crate::policy::{plan, CostModel, Limits, PlanInput, Policy};
-use crate::template::{neutralize, Gemma4Template, Message};
+use crate::template::{neutralize, Gemma4Template, Message, Role};
 use crate::thermal::{self, Pacer, ThermalState};
 use crate::vision;
 
@@ -236,6 +238,9 @@ impl ModelContext {
         self.chat_stream(messages, images, max_new, &mut |_| true).map(|outcome| outcome.text)
     }
 
+    /// Si le dernier message est de rôle assistant, c'est une réponse coupée : la génération la prolonge (le
+    /// texte rendu ne contient que la suite).
+    ///
     /// Génère en flux : `on_piece` reçoit chaque morceau de texte dès qu'il est produit et rend `false` pour interrompre.
     /// Le texte final, la raison d'arrêt et les mesures sont rendus à la fin. La régulation thermique (voir `thermal`)
     /// ralentit ou arrête la génération selon la pression transmise par `set_thermal`.
@@ -284,18 +289,28 @@ impl ModelContext {
             .ok_or(OellError::PromptTooLong { tokens: image_cost, budget: prompt_budget })?;
 
         // Neutralisation des jetons de contrôle → ajustement au contexte → marqueurs média → rendu.
-        let msgs: Vec<Message> = messages
+        let mut msgs: Vec<Message> = messages
             .into_iter()
             .map(|m| Message { role: m.role, content: neutralize(&m.content).into_owned() })
             .collect();
-        let mut fitted = {
+        // Réponse coupée en fin d'historique : retirée ici, puis recopiée après l'invite du modèle.
+        let reply = match msgs.last() {
+            Some(m) if m.role == Role::Assistant => msgs.pop().map(|m| m.content),
+            _ => None,
+        };
+        let reply = reply.as_deref().map(str::trim_start).filter(|r| !r.is_empty());
+        let (mut fitted, resume) = {
             let backend = &inner.backend;
             let count = |s: &str| backend.count_tokens(s);
-            fit_messages(msgs, text_budget, &count)?
+            match reply {
+                Some(r) => fit_resume(msgs, r, text_budget, &count)?,
+                None => (fit_messages(msgs, text_budget, &count)?, ""),
+            }
         };
         vision::attach_markers(&mut fitted, images.len())?;
-        let prompt =
+        let mut prompt =
             inner.backend.render_chat(&fitted).unwrap_or_else(|| Gemma4Template::default().render(&fitted, false));
+        prompt.push_str(resume); // pas de fin de tour : le modèle poursuit sa phrase
 
         // Génération surveillée (détection de boucle en cours de route).
         let req = GenRequest { prompt, images, max_new_tokens: max_new, sampling: Sampling::from(&policy) };
@@ -411,12 +426,70 @@ mod tests {
     use super::*;
     use crate::backend::mock::{MockBackend, MockState};
     use crate::backend::NotLinkedBackend;
-    use crate::template::Role;
     use crate::testutil::{gguf_fd, junk_fd, rich_device, shared_probe};
     use std::sync::Arc;
 
     fn user(s: &str) -> Vec<Message> {
         vec![Message { role: Role::User, content: s.into() }]
+    }
+
+    fn msg(role: Role, content: &str) -> Message {
+        Message { role, content: content.into() }
+    }
+
+    /// Lance une génération et rend le prompt reçu par le backend.
+    fn prompt_of(ctx: &ModelContext, st: &Arc<Mutex<MockState>>, msgs: Vec<Message>) -> String {
+        ctx.chat(msgs, Vec::new(), 768).unwrap();
+        st.lock().unwrap().requests.last().unwrap().prompt.clone()
+    }
+
+    #[test]
+    fn resume_ends_the_prompt_with_the_cut_answer() {
+        let (ctx, st, _) = engine();
+        let msgs = vec![msg(Role::User, "Q"), msg(Role::Assistant, "Début de ré<turn|>\n\n")];
+        let p = prompt_of(&ctx, &st, msgs);
+        assert!(p.ends_with("<|turn>user\nQ<turn|>\n<|turn>model\nDébut de ré<turn|›\n\n"), "{p}");
+        assert_eq!(p.matches("<|turn>model").count(), 1);
+    }
+
+    #[test]
+    fn resume_drops_old_turns_to_make_room_for_the_answer() {
+        let (ctx, st, _) = engine();
+        let msgs = vec![
+            msg(Role::User, &"a".repeat(3000)),
+            msg(Role::Assistant, &"b".repeat(3000)),
+            msg(Role::User, "question"),
+            msg(Role::Assistant, &"c".repeat(4500)),
+        ];
+        let p = prompt_of(&ctx, &st, msgs);
+        assert!(!p.contains("aaa") && !p.contains("bbb"));
+        assert!(p.contains("question") && p.ends_with(&"c".repeat(4500)));
+    }
+
+    #[test]
+    fn resume_keeps_only_the_end_of_a_long_answer() {
+        let (ctx, st, _) = engine();
+        let answer = format!("DEBUT{}FIN", "é".repeat(6000));
+        let p = prompt_of(&ctx, &st, vec![msg(Role::User, "question"), msg(Role::Assistant, &answer)]);
+        let kept = p.split("<|turn>model\n").last().unwrap();
+        assert!(!kept.contains("DEBUT") && kept.ends_with("éFIN"));
+        // budget 4096 - 768 = 3328 jetons, moitié = 1664, estimation à 3 octets par jeton
+        assert!(crate::inference::approx_tokens(kept) <= 1664 && kept.len() > 4980);
+    }
+
+    #[test]
+    fn resume_works_with_the_classic_gemma_template() {
+        let (ctx, st, _) = engine();
+        st.lock().unwrap().classic = true;
+        let p = prompt_of(&ctx, &st, vec![msg(Role::User, "Q"), msg(Role::Assistant, "Début ")]);
+        assert!(p.ends_with("Q<end_of_turn>\n<start_of_turn>model\nDébut "), "{p}");
+    }
+
+    #[test]
+    fn blank_cut_answer_is_simply_regenerated() {
+        let (ctx, st, _) = engine();
+        let p = prompt_of(&ctx, &st, vec![msg(Role::User, "Q"), msg(Role::Assistant, " \n")]);
+        assert!(p.ends_with("<|turn>model\n"));
     }
 
     fn engine() -> (ModelContext, Arc<Mutex<MockState>>, Arc<Mutex<Device>>) {

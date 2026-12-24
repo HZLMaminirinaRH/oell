@@ -118,6 +118,8 @@ pub mod mock {
         /// Morceaux émis à chaque génération (une fois, ou en boucle si `cycle`).
         pub script: Vec<String>,
         pub cycle: bool,
+        /// Rendre avec le gabarit des Gemma 1 à 3.
+        pub classic: bool,
         pub requests: Vec<GenRequest>,
     }
 
@@ -147,6 +149,10 @@ pub mod mock {
             }
             st.contexts.push(p.clone());
             Ok(())
+        }
+        fn render_chat(&self, msgs: &[Message]) -> Option<String> {
+            use crate::template::GemmaClassicTemplate;
+            self.0.lock().unwrap().classic.then(|| GemmaClassicTemplate.render(msgs, false))
         }
         fn warmup(&mut self) -> Result<(), OellError> {
             self.0.lock().unwrap().warmups += 1;

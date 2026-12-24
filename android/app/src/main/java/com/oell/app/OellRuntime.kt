@@ -248,10 +248,24 @@ object OellRuntime {
         val e = engine ?: return
         val clean = text.trim()
         if (status != EngineStatus.READY || generating || clean.isEmpty()) return
+        messages.add(ChatMessage(Role.USER, clean))
+        generate(e, previous = null)
+    }
+
+    /** Poursuit, dans la même bulle, une réponse coupée par le plafond de jetons. */
+    fun continueAnswer() {
+        val e = engine ?: return
+        if (status != EngineStatus.READY || generating || messages.lastOrNull()?.role != Role.ASSISTANT) return
+        generate(e, previous = messages.removeAt(messages.lastIndex))
+    }
+
+    /** `previous` : réponse à prolonger, déjà retirée de [messages] ; `null` pour une nouvelle réponse. */
+    private fun generate(e: GGUFEngine, previous: ChatMessage?) {
+        val statsBefore = lastStats
+        val start = previous?.content.orEmpty()
         chatError = null
         lastStats = null
-        streamingText = ""
-        messages.add(ChatMessage(Role.USER, clean))
+        streamingText = start
         generating = true
         sampleThermal(e)
         val thermalWatch = scope.launch {
@@ -264,8 +278,9 @@ object OellRuntime {
             val history = buildList {
                 add(ChatMessage(Role.SYSTEM, SystemPrompts.compose(profile)))
                 addAll(messages)
+                previous?.let { add(it) } // en dernier : le moteur la prolonge
             }
-            val shown = StringBuilder()
+            val shown = StringBuilder(start)
             var lastPost = 0L
             val result = e.generateStream(history, MAX_TOKENS) { piece ->
                 shown.append(piece)
@@ -281,18 +296,24 @@ object OellRuntime {
             thermalHot = false
             result
                 .onSuccess { outcome ->
-                    if (outcome.text.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, outcome.text.trim()))
+                    // La suite se colle telle quelle : rogner son début souderait deux mots.
+                    val piece = if (previous == null) outcome.text.trimStart() else outcome.text
+                    val full = if (piece.isBlank()) start else start + piece
+                    // Réponse coupée : ses sauts de ligne finaux servent à la reprise.
+                    val kept = if (outcome.truncated) full else full.trimEnd()
+                    if (kept.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, kept))
                     lastStats = outcome
                     if (outcome.tooHot) chatError = "Génération arrêtée : l'appareil est trop chaud. Laissez-le refroidir."
                 }
-                .onFailure { chatError = it.message ?: it.javaClass.simpleName }
+                .onFailure {
+                    previous?.let { answer -> messages.add(answer) }
+                    lastStats = statsBefore // garde le bouton « Continuer »
+                    chatError = it.message ?: it.javaClass.simpleName
+                }
             streamingText = ""
             generating = false
         }
     }
-
-    /** Poursuit une réponse coupée par le plafond de jetons. */
-    fun continueAnswer() = send("Continue ta réponse exactement où elle s'est arrêtée, sans répéter ce qui précède.")
 
     /** Transmet au moteur la mesure thermique d'Android : il ralentit puis s'arrête si l'appareil devient trop chaud. */
     private fun sampleThermal(e: GGUFEngine) {
