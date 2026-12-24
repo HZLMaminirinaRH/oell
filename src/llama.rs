@@ -152,6 +152,9 @@ mod ffi {
         pub fn oell_ctx_free(c: *mut OellCtx);
         pub fn oell_ctx_n_ctx(c: *const OellCtx) -> i32;
         pub fn oell_ctx_reset(c: *mut OellCtx);
+        pub fn oell_ctx_set_threads(c: *mut OellCtx, n_threads: i32) -> c_int;
+        pub fn oell_ctx_set_poll(c: *mut OellCtx, poll: i32, n_threads: i32, err: *mut c_char, err_len: usize)
+            -> c_int;
         pub fn oell_warmup(c: *mut OellCtx, err: *mut c_char, err_len: usize) -> c_int;
         pub fn oell_generate(
             c: *mut OellCtx,
@@ -661,6 +664,28 @@ impl Context {
     /// Taille réellement allouée (llama.cpp peut l'arrondir).
     pub fn n_ctx(&self) -> u32 {
         self.n_ctx
+    }
+
+    /// Change le nombre de threads sans recréer le contexte : la KV est conservée.
+    pub fn set_threads(&mut self, n_threads: u32) -> Result<(), OellError> {
+        let n = i32::try_from(n_threads).unwrap_or(0);
+        // SAFETY : `raw` est valide.
+        if unsafe { ffi::oell_ctx_set_threads(self.raw.as_ptr(), n) } != 0 {
+            return Err(OellError::InvalidArgument(format!("nombre de threads refusé : {n_threads}")));
+        }
+        Ok(())
+    }
+
+    /// Règle l'attente active des threads (0 = aucune ; défaut de ggml : 50) avec un pool de `n_threads`.
+    pub fn set_poll(&mut self, poll: u32, n_threads: u32) -> Result<(), OellError> {
+        let poll = i32::try_from(poll).unwrap_or(-1);
+        let n = i32::try_from(n_threads).unwrap_or(0);
+        let mut err = [0 as c_char; 256];
+        // SAFETY : `raw` et `err` sont valides.
+        if unsafe { ffi::oell_ctx_set_poll(self.raw.as_ptr(), poll, n, err.as_mut_ptr(), err.len()) } != 0 {
+            return Err(OellError::Backend(format!("pool de threads : {}", cstr_lossy(&err))));
+        }
+        Ok(())
     }
 
     /// Vide la KV et le cache de préfixe : le prochain prompt sera décodé en entier.

@@ -121,6 +121,13 @@ oell_ctx* oell_ctx_new(oell_model* m, int32_t n_ctx, int32_t n_threads, char* er
 void oell_ctx_free(oell_ctx* c);
 int32_t oell_ctx_n_ctx(const oell_ctx* c); /* taille réellement allouée */
 
+/* Change le nombre de threads sans recréer le contexte (la KV est conservée). 0 si succès, -1 si
+ * `n_threads` est invalide ou dépasse la taille du pool attaché par oell_ctx_set_poll. */
+int oell_ctx_set_threads(oell_ctx* c, int32_t n_threads);
+/* Attache un pool de `n_threads` threads dont l'attente active vaut `poll` (0 = aucune, 100 = maximale ;
+ * défaut de ggml : 50) et utilise ces `n_threads`. 0 si succès. */
+int oell_ctx_set_poll(oell_ctx* c, int32_t poll, int32_t n_threads, char* err, size_t err_len);
+
 /* Vide la KV et le cache de préfixe. */
 void oell_ctx_reset(oell_ctx* c);
 

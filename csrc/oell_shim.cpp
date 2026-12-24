@@ -1,6 +1,7 @@
 // Coquille entre Rust et llama.cpp — voir oell_shim.h.
 // Écrite contre le commit épinglé (third_party/LLAMA_CPP_COMMIT). Si l'API de llama.cpp change,
 // c'est ICI, et seulement ici, qu'on adapte.
+#include "ggml-cpu.h"
 #include "oell_shim.h"
 
 #include <algorithm>
@@ -37,6 +38,8 @@ struct oell_ctx {
     oell_cancel_fn cancel_fn = nullptr;       // lu par le callback d'abandon de ggml
     void* cancel_user = nullptr;
     bool kv_media = false;  // la KV vient d'un tour avec image : `cached` ne la décrit pas
+    ggml_threadpool* pool = nullptr;  // pool à attente réglée ; nul = pool implicite de ggml
+    int32_t pool_threads = 0;
 };
 
 struct oell_vision {
@@ -518,12 +521,52 @@ void oell_ctx_free(oell_ctx* c) {
         if (c->ctx != nullptr) {
             llama_free(c->ctx);
         }
+        if (c->pool != nullptr) {  // après le contexte, qui s'en sert
+            ggml_threadpool_free(c->pool);
+        }
     } catch (...) {
     }
     delete c;
 }
 
 int32_t oell_ctx_n_ctx(const oell_ctx* c) { return c != nullptr ? c->n_ctx : 0; }
+
+int oell_ctx_set_threads(oell_ctx* c, int32_t n_threads) {
+    if (c == nullptr || c->ctx == nullptr || n_threads <= 0 || (c->pool != nullptr && n_threads > c->pool_threads)) {
+        return -1;
+    }
+    llama_set_n_threads(c->ctx, n_threads, n_threads);
+    return 0;
+}
+
+int oell_ctx_set_poll(oell_ctx* c, int32_t poll, int32_t n_threads, char* err, size_t err_len) {
+    if (c == nullptr || c->ctx == nullptr || poll < 0 || poll > 100 || n_threads <= 0) {
+        set_err(err, err_len, "arguments invalides pour le pool de threads");
+        return -1;
+    }
+    try {
+        ggml_threadpool_params p = ggml_threadpool_params_default(n_threads);
+        p.poll = static_cast<uint32_t>(poll);
+        ggml_threadpool* pool = ggml_threadpool_new(&p);
+        if (pool == nullptr) {
+            set_err(err, err_len, "création du pool de threads impossible");
+            return -1;
+        }
+        llama_set_n_threads(c->ctx, n_threads, n_threads);
+        llama_attach_threadpool(c->ctx, pool, pool);
+        if (c->pool != nullptr) {
+            ggml_threadpool_free(c->pool);
+        }
+        c->pool = pool;
+        c->pool_threads = n_threads;
+        return 0;
+    } catch (const std::exception& e) {
+        set_err(err, err_len, e.what());
+    } catch (...) {
+        set_err(err, err_len, "exception C++ inconnue");
+    }
+    return -1;
+}
 
 void oell_ctx_reset(oell_ctx* c) {
     if (c == nullptr || c->ctx == nullptr) {

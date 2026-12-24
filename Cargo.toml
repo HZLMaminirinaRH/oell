@@ -35,6 +35,10 @@ name = "probe"
 required-features = ["llama"]
 
 [[example]]
+name = "banc"
+required-features = ["llama"]
+
+[[example]]
 name = "chat"
 required-features = ["llama"]
 
