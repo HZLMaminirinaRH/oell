@@ -1047,6 +1047,13 @@ fn rate(tokens: u32, ms: f64) -> f64 {
 }
 
 impl Backend for LlamaBackend {
+    fn set_image_tokens(&mut self, tokens: u32) {
+        if tokens != self.opts.image_max_tokens {
+            self.opts.image_max_tokens = tokens;
+            self.unload_projector(); // le plafond est fixé au chargement du projecteur
+        }
+    }
+
     fn unload_vision(&mut self) {
         self.unload_projector();
     }

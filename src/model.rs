@@ -19,6 +19,7 @@ use crate::adaptive::{Controller, Decision, Observation};
 use crate::backend::Backend;
 use crate::device::{Device, MB};
 use crate::error::OellError;
+use crate::gguf;
 use crate::inference::{
     fit_messages, fit_resume, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW,
 };
@@ -57,6 +58,8 @@ struct Inner {
     cost: CostModel,
     controller: Controller,
     vision_mb: u64,
+    /// Métadonnées du modèle, pour refuser un projecteur qui ne lui correspond pas.
+    meta: gguf::Meta,
     /// Politique décidée après le dernier appel, appliquée au début du suivant (point sûr).
     pending: Option<Policy>,
     /// Une nouvelle politique est en service mais n'a pas encore mené une génération à terme.
@@ -156,6 +159,7 @@ impl ModelContext {
         // au lieu de laisser le warm-up paginer ~4 Go et se faire tuer par lmkd.
         plan(&PlanInput { device: &device, limits: &limits, cost, vision_mb: 0 }, &ceiling)?;
 
+        let meta = gguf::read_meta(&fd);
         backend.load_model(fd)?; // les poids ne sont chargés qu'ici, une seule fois
 
         // 1) contexte minimal  2) warm-up : un passage avant touche tous les poids actifs
@@ -183,6 +187,7 @@ impl ModelContext {
             limits,
             cost,
             vision_mb: 0,
+            meta,
             pending: None,
             awaiting_commit: false,
             poisoned: false,
@@ -220,6 +225,7 @@ impl ModelContext {
             return Err(OellError::Poisoned);
         }
         let (fd, len) = preflight_gguf(fd, "projecteur mmproj")?;
+        gguf::check_projector(&inner.meta, &gguf::read_meta(&fd))?;
         inner.backend.load_projector(fd)?;
         inner.vision_mb = len / MB + VISION_OVERHEAD_MB;
 
@@ -232,6 +238,12 @@ impl ModelContext {
             }
         }
         Ok(())
+    }
+
+    /// Détail d'analyse des images suivantes, en jetons : 140 (rapide) à 512. Jamais moins de 140 : à 70,
+    /// Gemma 4 répondait ne pas avoir d'image.
+    pub fn set_image_tokens(&self, tokens: u32) {
+        self.lock().backend.set_image_tokens(tokens.clamp(140, 512));
     }
 
     pub fn chat(&self, messages: Vec<Message>, images: Vec<Vec<u8>>, max_new: u32) -> Result<String, OellError> {
@@ -490,6 +502,15 @@ mod tests {
         let (ctx, st, _) = engine();
         let p = prompt_of(&ctx, &st, vec![msg(Role::User, "Q"), msg(Role::Assistant, " \n")]);
         assert!(p.ends_with("<|turn>model\n"));
+    }
+
+    #[test]
+    fn image_detail_never_goes_below_140() {
+        let (ctx, st, _) = engine();
+        ctx.set_image_tokens(70);
+        assert_eq!(st.lock().unwrap().image_tokens, 140);
+        ctx.set_image_tokens(280);
+        assert_eq!(st.lock().unwrap().image_tokens, 280);
     }
 
     fn engine() -> (ModelContext, Arc<Mutex<MockState>>, Arc<Mutex<Device>>) {

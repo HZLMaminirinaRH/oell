@@ -192,7 +192,7 @@ private fun StatsLine(stats: GenOutcome, zoom: Float) {
             text = "$rate jetons/s · $duration · ${stats.generatedTokens} jetons$paused",
             style = OellType.footer.zoomed(zoom),
         )
-        if (stats.truncated) {
+        if (stats.truncated && !OellRuntime.lastHadPhoto) {
             Spacer(Modifier.height(8.dp))
             GlassButton(text = "Continuer", onClick = OellRuntime::continueAnswer)
         }

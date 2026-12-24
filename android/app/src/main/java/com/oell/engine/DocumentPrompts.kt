@@ -21,6 +21,13 @@ object DocumentPrompts {
         val truncated: Boolean get() = keptChars < totalChars
     }
 
+    /** Consigne d'analyse d'une photo ; sans question, demande une description. */
+    fun photo(question: String): String {
+        val ask = question.trim().ifEmpty { "Décris cette photo et dis ce qu'elle montre d'important." }
+        return "$ask\nAppuie-toi seulement sur ce qui est visible ; si un détail est illisible ou incertain, dis-le. " +
+            "Réponds en texte simple, sans LaTeX ni Markdown."
+    }
+
     fun build(text: String, task: Task): Built {
         val clean = text.trim()
         val kept = truncate(clean, MAX_CHARS)

@@ -89,6 +89,14 @@ object OellRuntime {
     var thermalHot by mutableStateOf(false)
         private set
     val messages = mutableStateListOf<ChatMessage>()
+    /** Le projecteur de vision est chargé et correspond au modèle. */
+    var visionReady by mutableStateOf(false)
+        private set
+    /** La dernière réponse portait sur une photo : la poursuivre sans l'image la ferait inventer. */
+    var lastHadPhoto by mutableStateOf(false)
+        private set
+
+    private class Photo(val jpeg: ByteArray, val prompt: String, val tokens: Int)
 
     /** Texte épinglé par l'utilisateur (écran Mémoire) : ajouté au message système de chaque conversation, jamais élagué. */
     var profile by mutableStateOf("")
@@ -223,6 +231,7 @@ object OellRuntime {
             if (mmproj != null && copy.exists()) {
                 statusDetail = "Chargement du projecteur de vision…"
                 val vision = e.initVisionProjector(Uri.fromFile(copy))
+                visionReady = vision.isSuccess
                 if (vision.isFailure) detail = "Projecteur de vision non chargé : ${vision.exceptionOrNull()?.message}"
             }
             status = EngineStatus.READY
@@ -238,6 +247,7 @@ object OellRuntime {
     private fun unloadEngine() {
         engine?.close()
         engine = null
+        visionReady = false
         status = EngineStatus.IDLE
         statusDetail = ""
     }
@@ -252,6 +262,29 @@ object OellRuntime {
         generate(e, previous = null)
     }
 
+    /**
+     * Fait analyser une photo par Gemma. Rend un message si l'analyse ne peut pas démarrer, sinon `null`.
+     * La photo n'est pas gardée : les tours suivants ne voient que le texte de la réponse.
+     */
+    fun sendPhoto(jpeg: ByteArray, label: String, prompt: String, fast: Boolean): String? {
+        val e = engine ?: return "Chargez d'abord le modèle."
+        if (status != EngineStatus.READY || generating) return "Le moteur est occupé."
+        if (!visionReady) return "Choisissez le projecteur de vision dans Modèles, puis rechargez."
+        var hot = false
+        val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null) {
+            val heat = pm.currentThermalStatus
+            val headroom = pm.getThermalHeadroom(THERMAL_FORECAST_S)
+            if (heat >= PowerManager.THERMAL_STATUS_SEVERE || headroom >= 1f) {
+                return "Le téléphone est trop chaud pour analyser une photo : laissez-le refroidir."
+            }
+            hot = heat >= PowerManager.THERMAL_STATUS_MODERATE || headroom >= 0.7f
+        }
+        messages.add(ChatMessage(Role.USER, label))
+        generate(e, previous = null, photo = Photo(jpeg, prompt, if (fast || hot) 140 else 280))
+        return null
+    }
+
     /** Poursuit, dans la même bulle, une réponse coupée par le plafond de jetons. */
     fun continueAnswer() {
         val e = engine ?: return
@@ -260,7 +293,8 @@ object OellRuntime {
     }
 
     /** `previous` : réponse à prolonger, déjà retirée de [messages] ; `null` pour une nouvelle réponse. */
-    private fun generate(e: GGUFEngine, previous: ChatMessage?) {
+    private fun generate(e: GGUFEngine, previous: ChatMessage?, photo: Photo? = null) {
+        lastHadPhoto = photo != null
         val statsBefore = lastStats
         val start = previous?.content.orEmpty()
         chatError = null
@@ -279,10 +313,12 @@ object OellRuntime {
                 add(ChatMessage(Role.SYSTEM, SystemPrompts.compose(profile)))
                 addAll(messages)
                 previous?.let { add(it) } // en dernier : le moteur la prolonge
+                // La bulle montre un libellé court ; le modèle reçoit la consigne complète.
+                photo?.let { set(lastIndex, ChatMessage(Role.USER, it.prompt)) }
             }
             val shown = StringBuilder(start)
             var lastPost = 0L
-            val result = e.generateStream(history, MAX_TOKENS) { piece ->
+            val result = e.generateStream(history, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0) { piece ->
                 shown.append(piece)
                 val now = SystemClock.uptimeMillis()
                 if (now - lastPost >= STREAM_PERIOD_MS) {

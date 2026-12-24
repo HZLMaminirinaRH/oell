@@ -12,6 +12,7 @@ pub mod adaptive;
 pub mod backend;
 pub mod device;
 pub mod error;
+pub mod gguf;
 pub mod inference;
 #[cfg(feature = "llama")]
 pub mod llama;
@@ -163,6 +164,16 @@ pub fn parse_messages(json: &str) -> Result<Vec<Message>, OellError> {
         .collect()
 }
 
+/// Copie l'image reçue de Kotlin ; la taille est vérifiée AVANT la copie (pas d'allocation démesurée).
+fn read_image(env: &mut JNIEnv, array: &JByteArray) -> Result<Vec<u8>, OellError> {
+    let unreadable = |e| OellError::InvalidArgument(format!("tableau d'octets illisible : {e}"));
+    let len = env.get_array_length(array).map_err(unreadable)?;
+    if len < 0 || len as usize > vision::MAX_IMAGE_BYTES {
+        return Err(OellError::InvalidArgument(format!("image de {len} octets refusée")));
+    }
+    env.convert_byte_array(array).map_err(unreadable)
+}
+
 // ───────────────────────────── points d'entrée JNI ─────────────────────────────
 // Classe Kotlin : com.oell.engine.GGUFEngine (méthodes `external` d'instance → `JObject`).
 
@@ -278,12 +289,20 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateChatStream(
     handle: jlong,
     messages_json: JString,
     max_tokens: jint,
+    image_bytes: JByteArray,
+    image_tokens: jint,
     listener: JObject,
 ) -> jstring {
     guarded(&mut env, ptr::null_mut(), |env| {
         let ctx = lookup(handle)?;
         let messages = parse_messages(&read_jstring(env, &messages_json)?)?;
-        let outcome = ctx.chat_stream(messages, Vec::new(), clamp_max_tokens(max_tokens), &mut |piece| {
+        let images = if image_bytes.is_null() {
+            Vec::new()
+        } else {
+            ctx.set_image_tokens(u32::try_from(image_tokens).unwrap_or(0));
+            vec![read_image(env, &image_bytes)?]
+        };
+        let outcome = ctx.chat_stream(messages, images, clamp_max_tokens(max_tokens), &mut |piece| {
             send_piece(env, &listener, piece)
         })?;
         to_jstring(env, &outcome_json(&outcome))
@@ -328,16 +347,7 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeAnalyzeImage(
     guarded(&mut env, ptr::null_mut(), |env| {
         let ctx = lookup(handle)?;
         let user = read_jstring(env, &prompt)?;
-        // la taille est vérifiée AVANT la copie : pas d'allocation démesurée
-        let len = env
-            .get_array_length(&image_bytes)
-            .map_err(|e| OellError::InvalidArgument(format!("tableau d'octets illisible : {e}")))?;
-        if len < 0 || len as usize > vision::MAX_IMAGE_BYTES {
-            return Err(OellError::InvalidArgument(format!("image de {len} octets refusée")));
-        }
-        let bytes = env
-            .convert_byte_array(&image_bytes)
-            .map_err(|e| OellError::InvalidArgument(format!("tableau d'octets illisible : {e}")))?;
+        let bytes = read_image(env, &image_bytes)?;
         let msgs = vec![Message { role: Role::User, content: user }];
         let text = ctx.chat(msgs, vec![bytes], 0)?;
         to_jstring(env, &text)

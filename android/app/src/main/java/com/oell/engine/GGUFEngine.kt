@@ -96,11 +96,15 @@ class GGUFEngine(context: Context) : AutoCloseable {
     suspend fun generateStream(
         messages: List<ChatMessage>,
         maxTokens: Int = 1024,
+        image: ByteArray? = null,
+        imageTokens: Int = 0,
         onPiece: (String) -> Boolean,
     ): Result<GenOutcome> =
         withContext(dispatcher) {
             attempt {
-                val json = nativeGenerateChatStream(requireHandle(), toJson(messages), maxTokens, TokenListener(onPiece))
+                val json = nativeGenerateChatStream(
+                    requireHandle(), toJson(messages), maxTokens, image, imageTokens, TokenListener(onPiece),
+                )
                 parseOutcome(json)
             }
         }
@@ -176,7 +180,9 @@ class GGUFEngine(context: Context) : AutoCloseable {
     private external fun nativeGenerateText(handle: Long, prompt: String, systemPrompt: String, maxTokens: Int): String
     private external fun nativeGenerateChat(handle: Long, messagesJson: String, maxTokens: Int): String
     private external fun nativeAnalyzeImage(handle: Long, imageBytes: ByteArray, prompt: String): String
-    private external fun nativeGenerateChatStream(handle: Long, messagesJson: String, maxTokens: Int, listener: TokenListener): String
+    private external fun nativeGenerateChatStream(
+        handle: Long, messagesJson: String, maxTokens: Int, image: ByteArray?, imageTokens: Int, listener: TokenListener,
+    ): String
     private external fun nativeUnloadVision(handle: Long): Boolean
     private external fun nativeSetThermal(handle: Long, status: Int, headroom: Float)
     private external fun nativeCancel(handle: Long)

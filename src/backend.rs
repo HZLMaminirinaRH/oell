@@ -58,6 +58,9 @@ pub trait Backend: Send {
         DEFAULT_IMAGE_TOKENS
     }
 
+    /// Détail d'analyse des images suivantes, en jetons. Sans effet par défaut.
+    fn set_image_tokens(&mut self, _tokens: u32) {}
+
     /// Libère la mémoire du projecteur de vision s'il est résident (à la demande du système). Sans effet par défaut.
     fn unload_vision(&mut self) {}
 }
@@ -118,6 +121,7 @@ pub mod mock {
         /// Morceaux émis à chaque génération (une fois, ou en boucle si `cycle`).
         pub script: Vec<String>,
         pub cycle: bool,
+        pub image_tokens: u32,
         /// Rendre avec le gabarit des Gemma 1 à 3.
         pub classic: bool,
         pub requests: Vec<GenRequest>,
@@ -149,6 +153,9 @@ pub mod mock {
             }
             st.contexts.push(p.clone());
             Ok(())
+        }
+        fn set_image_tokens(&mut self, tokens: u32) {
+            self.0.lock().unwrap().image_tokens = tokens;
         }
         fn render_chat(&self, msgs: &[Message]) -> Option<String> {
             use crate::template::GemmaClassicTemplate;

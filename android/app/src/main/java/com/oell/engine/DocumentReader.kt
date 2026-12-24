@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import com.googlecode.tesseract.android.TessBaseAPI
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -70,6 +71,22 @@ class DocumentReader(context: Context) {
             prepMs = millis(t1, t2),
             ocrMs = millis(t2, t3),
         )
+    }
+
+    /** La photo remise à l'endroit, réduite et recodée en JPEG : ce que le moteur de vision sait lire. */
+    suspend fun jpegForModel(uri: Uri): ByteArray = withContext(Dispatchers.Default) {
+        val full = decode(uri)
+        val scale = MODEL_SIDE.toFloat() / max(full.width, full.height)
+        val small = if (scale < 1f) {
+            Bitmap.createScaledBitmap(full, (full.width * scale).toInt(), (full.height * scale).toInt(), true)
+        } else {
+            full
+        }
+        val out = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        if (small !== full) small.recycle()
+        full.recycle()
+        out.toByteArray()
     }
 
     /** Décode l'image sans dépasser [MAX_SIDE] pixels de côté, orientation EXIF appliquée. */
@@ -194,6 +211,9 @@ class DocumentReader(context: Context) {
     }
 
     private companion object {
+        /** Plus grand côté de la photo remise à Gemma, qui la réduit encore à son budget de jetons. */
+        const val MODEL_SIDE = 1024
+
         /** Plus grand côté de l'image lue : une page A4 y garde ≈ 250 dpi. */
         const val MAX_SIDE = 3000
         const val PREVIEW_SIDE = 720

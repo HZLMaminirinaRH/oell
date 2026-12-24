@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -74,9 +75,31 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
     var stats by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var question by rememberSaveable { mutableStateOf("") }
+
+    fun analyze(fast: Boolean) {
+        val uri = selected ?: return
+        error = null
+        busy = true
+        scope.launch {
+            try {
+                val label = "[Photo] " + question.trim().ifEmpty { "Décrire" }
+                val refusal = OellRuntime.sendPhoto(reader.jpegForModel(uri), label, DocumentPrompts.photo(question), fast)
+                if (refusal == null) onOpenChat() else error = refusal
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                error = "Photo illisible : ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
+            }
+        }
+    }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
 
     fun start(uri: Uri) {
+        selected = uri
         error = null
         text = ""
         stats = ""
@@ -154,11 +177,40 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                 }
             }
 
+            if (selected != null) {
+                Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+                    Text(text = "Analyser la photo (Gemma)", style = OellType.cardTitle)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = question,
+                        onValueChange = { question = it.take(300) },
+                        label = { Text("Votre question (facultative)") },
+                        textStyle = OellType.body,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val can = ready && !busy && OellRuntime.visionReady
+                        GlassButton(text = "Analyser", onClick = { analyze(fast = false) }, enabled = can)
+                        GlassButton(text = "Rapide", onClick = { analyze(fast = true) }, enabled = can)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (OellRuntime.visionReady) {
+                            "Peut prendre plus d'une minute. La photo n'est pas gardée pour les questions suivantes."
+                        } else {
+                            "Chargez un modèle et son projecteur mmproj dans Modèles."
+                        },
+                        style = OellType.footer,
+                    )
+                }
+            }
+
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = OellColors.Gold, strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text(text = "Lecture en cours…", style = OellType.cardSubtitle)
+                    Text(text = "Préparation en cours…", style = OellType.cardSubtitle)
                 }
             }
 

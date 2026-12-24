@@ -10,7 +10,7 @@ object SystemPrompts {
             "Une réponse tient en 400 mots au plus : si le sujet est vaste, traite un seul volet, complet, puis propose " +
             "la suite. Termine toujours tes phrases. N'invente ni numéro de loi, ni article, ni date, ni chiffre : si tu " +
             "n'es pas sûr, dis-le. Reste sur le sujet de la conversation. Quand l'utilisateur dit « malgache », il parle " +
-            "de Madagascar (océan Indien), jamais de la Malaisie."
+            "de Madagascar (océan Indien), jamais de la Malaisie. Écris les formules en texte simple (CO2, H2O), sans LaTeX."
 
     /** Longueur maximale du texte épinglé (≈ 150 jetons) : il est renvoyé au modèle à chaque message. */
     const val MAX_PROFILE_CHARS = 600

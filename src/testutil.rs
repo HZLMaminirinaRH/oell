@@ -11,7 +11,7 @@ use crate::model::Probe;
 
 static N: AtomicU32 = AtomicU32::new(0);
 
-fn temp_fd(content: &[u8]) -> OwnedFd {
+pub(crate) fn temp_fd(content: &[u8]) -> OwnedFd {
     let path =
         std::env::temp_dir().join(format!("oell_test_{}_{}.bin", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     File::create(&path).unwrap().write_all(content).unwrap();
