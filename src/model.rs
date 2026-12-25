@@ -471,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_drops_old_turns_to_make_room_for_the_answer() {
+    fn resume_shortens_the_answer_before_forgetting_the_document() {
         let (ctx, st, _) = engine();
         let msgs = vec![
             msg(Role::User, &"a".repeat(3000)),
@@ -480,8 +480,24 @@ mod tests {
             msg(Role::Assistant, &"c".repeat(4500)),
         ];
         let p = prompt_of(&ctx, &st, msgs);
-        assert!(!p.contains("aaa") && !p.contains("bbb"));
-        assert!(p.contains("question") && p.ends_with(&"c".repeat(4500)));
+        assert!(p.contains(&"a".repeat(3000)) && p.contains(&"b".repeat(3000)), "historique gardé");
+        let tail = p.split("<|turn>model\n").last().unwrap();
+        assert!(tail.len() < 4500 && tail.len() > 3000, "{}", tail.len());
+    }
+
+    #[test]
+    fn resume_forgets_old_turns_only_when_even_a_short_tail_does_not_fit() {
+        let (ctx, st, _) = engine();
+        let msgs = vec![
+            msg(Role::User, &"a".repeat(9900)),
+            msg(Role::Assistant, "ok"),
+            msg(Role::User, "question"),
+            msg(Role::Assistant, &"c".repeat(4500)),
+        ];
+        let p = prompt_of(&ctx, &st, msgs);
+        assert!(!p.contains("aaa") && p.contains("question"));
+        let tail = p.split("<|turn>model\n").last().unwrap();
+        assert!(crate::inference::approx_tokens(tail) <= 256 && tail.len() > 700);
     }
 
     #[test]

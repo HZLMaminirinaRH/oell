@@ -97,9 +97,13 @@ pub fn fit_messages(
     Ok(msgs)
 }
 
+/// Fin de réponse toujours recopiée à la reprise, quitte à oublier de vieux échanges.
+const RESUME_MIN_TAIL: u32 = 256;
+
 /// Prépare la reprise d'une réponse coupée. `msgs` est l'historique **sans** cette réponse : il est ajusté au
-/// budget diminué de ce qu'elle occupe. Au-delà de la moitié du budget (ou de la place laissée par le message
-/// système et la question), seule sa fin est gardée. Rend l'historique et la partie de la réponse à recopier.
+/// budget diminué de ce qu'elle occupe. Pour ne pas perdre les échanges précédents (le document ou le code dont on
+/// parle), c'est d'abord la réponse qu'on raccourcit : seule sa fin, qui suffit à enchaîner, est alors recopiée.
+/// Elle ne dépasse jamais la moitié du budget. Rend l'historique et la partie de la réponse à recopier.
 pub fn fit_resume<'a>(
     msgs: Vec<Message>,
     reply: &'a str,
@@ -113,7 +117,13 @@ pub fn fit_resume<'a>(
         .filter(|(i, m)| m.role == Role::System || Some(*i) == last_user)
         .map(|(_, m)| count(&m.content).saturating_add(PER_MESSAGE_OVERHEAD))
         .fold(PER_MESSAGE_OVERHEAD, u32::saturating_add);
-    let limit = (budget / 2).min(budget.saturating_sub(fixed));
+    let history = msgs
+        .iter()
+        .map(|m| count(&m.content).saturating_add(PER_MESSAGE_OVERHEAD))
+        .fold(PER_MESSAGE_OVERHEAD, u32::saturating_add);
+    // Place laissée par l'historique entier, mais jamais moins que de quoi reprendre le fil.
+    let room = budget.saturating_sub(history).max(RESUME_MIN_TAIL);
+    let limit = room.min(budget / 2).min(budget.saturating_sub(fixed));
     if limit == 0 {
         return Err(OellError::PromptTooLong { tokens: fixed.saturating_add(count(reply)), budget });
     }

@@ -380,7 +380,8 @@ object OellRuntime {
         }
         scope.launch {
             val history = buildList {
-                add(ChatMessage(Role.SYSTEM, SystemPrompts.compose(profile)))
+                val asked = messages.filter { it.role == Role.USER }.map { it.content }
+                add(ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, asked)))
                 addAll(messages)
                 previous?.let { add(it) } // en dernier : le moteur la prolonge
                 // La bulle montre un libellé court ; le modèle reçoit la consigne complète.

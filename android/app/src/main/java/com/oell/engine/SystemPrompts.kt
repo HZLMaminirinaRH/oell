@@ -12,6 +12,21 @@ object SystemPrompts {
             "n'es pas sûr, dis-le. Reste sur le sujet de la conversation. Quand l'utilisateur dit « malgache », il parle " +
             "de Madagascar (océan Indien), jamais de la Malaisie. Écris les formules en texte simple (CO2, H2O), sans LaTeX."
 
+    private const val MALAGASY_RULE =
+        " Quand l'utilisateur dit « malgache », il parle de Madagascar (océan Indien), jamais de la Malaisie."
+
+    /**
+     * Message système pour cette conversation. La précision sur Madagascar n'y figure que si l'utilisateur en parle :
+     * un petit modèle (Gemma 3 1B) la prenait pour le sujet demandé et répondait « Bonjour » par un exposé.
+     */
+    fun forConversation(profile: String, userTexts: List<String>): String {
+        val full = compose(profile)
+        val mentioned = (userTexts + profile).any {
+            it.contains("malga", ignoreCase = true) || it.contains("madagas", ignoreCase = true)
+        }
+        return if (mentioned) full else full.replace(MALAGASY_RULE, "")
+    }
+
     /** Longueur maximale du texte épinglé (≈ 150 jetons) : il est renvoyé au modèle à chaque message. */
     const val MAX_PROFILE_CHARS = 600
 
