@@ -33,6 +33,8 @@ data class GenOutcome(
     val loop: Boolean,
     /** Plus haut palier thermique atteint : 0 frais, 1 tiède, 2 chaud, 3 très chaud. */
     val tier: Int = 0,
+    /** Messages les plus anciens qui ne tiennent plus dans la fenêtre de contexte. */
+    val forgotten: Int = 0,
 ) {
     /** La réponse a été coupée par le plafond de jetons : elle peut être poursuivie. */
     val truncated: Boolean get() = stop == "MaxTokens"
@@ -101,12 +103,13 @@ class GGUFEngine(context: Context) : AutoCloseable {
         image: ByteArray? = null,
         imageTokens: Int = 0,
         memory: String = "",
+        summary: String = "",
         onPiece: (String) -> Boolean,
     ): Result<GenOutcome> =
         withContext(dispatcher) {
             attempt {
                 val json = nativeGenerateChatStream(
-                    requireHandle(), toJson(messages, memory), maxTokens, image, imageTokens, TokenListener(onPiece),
+                    requireHandle(), toJson(messages, memory, summary), maxTokens, image, imageTokens, TokenListener(onPiece),
                 )
                 parseOutcome(json)
             }
@@ -171,13 +174,15 @@ class GGUFEngine(context: Context) : AutoCloseable {
                 tokPerS = it.optDouble("tokPerS", 0.0),
                 loop = it.optBoolean("loop"),
                 tier = it.optInt("tier"),
+                forgotten = it.optInt("forgotten"),
             )
         }
 
-    private fun toJson(messages: List<ChatMessage>, memory: String = ""): String =
+    private fun toJson(messages: List<ChatMessage>, memory: String = "", summary: String = ""): String =
         JSONArray().also { arr ->
             messages.forEach { arr.put(JSONObject().put("role", it.role.wire).put("content", it.content)) }
             if (memory.isNotEmpty()) arr.put(JSONObject().put("role", "memory").put("content", memory))
+            if (summary.isNotEmpty()) arr.put(JSONObject().put("role", "summary").put("content", summary))
         }.toString()
 
     private external fun nativeInitEngine(fdModel: Int, contextSize: Int, threads: Int): Long

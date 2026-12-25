@@ -20,6 +20,7 @@ import com.oell.engine.GenOutcome
 import com.oell.engine.ModelFolder
 import com.oell.engine.ModelNames
 import com.oell.engine.Role
+import com.oell.engine.RollingSummary
 import com.oell.engine.StorageManager
 import com.oell.engine.SystemPrompts
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +58,7 @@ object OellRuntime {
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val KEY_SPEAK = "speak"
     private const val KEY_REMEMBER = "remember"
+    private const val KEY_SUMMARIZE = "summarize"
     private const val JOURNAL_FILE = "journal.txt"
     private const val KEY_FOLDER = "model_folder"
     private const val MAX_TOKENS = 768
@@ -101,6 +103,13 @@ object OellRuntime {
     var speakReplies by mutableStateOf(false)
         private set
     private var speaker: Speaker? = null
+    /** Résumer les échanges qui sortent de la fenêtre (choix de l'utilisateur, désactivé au départ). */
+    var summarizeLong by mutableStateOf(false)
+        private set
+    /** Résumé des échanges sortis de la fenêtre, pour cette conversation. */
+    var summary by mutableStateOf("")
+        private set
+    private var summarized = 0
     /** Se souvenir des conversations (choix de l'utilisateur, désactivé au départ). */
     var remember by mutableStateOf(false)
         private set
@@ -139,6 +148,7 @@ object OellRuntime {
         profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
         speakReplies = prefs.getBoolean(KEY_SPEAK, false)
         remember = prefs.getBoolean(KEY_REMEMBER, false)
+        summarizeLong = prefs.getBoolean(KEY_SUMMARIZE, false)
         archive = runCatching { File(ctx.filesDir, JOURNAL_FILE).readText() }.getOrDefault("")
         journalSize = archive.length
         speaker = Speaker(ctx) { problem ->
@@ -166,6 +176,40 @@ object OellRuntime {
         val clean = SystemPrompts.cleanProfile(text)
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PROFILE, clean).apply()
         profile = clean
+    }
+
+    fun toggleSummary() {
+        val ctx = appContext ?: return
+        summarizeLong = !summarizeLong
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SUMMARIZE, summarizeLong).apply()
+    }
+
+    private fun isCool(): Boolean {
+        val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        val headroom = pm.getThermalHeadroom(THERMAL_FORECAST_S)
+        return pm.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE && !(headroom >= 0.7f)
+    }
+
+    /** Condense les messages sortis de la fenêtre. « Arrêter » l'interrompt ; l'ancien résumé est alors gardé. */
+    private suspend fun summarizeIfNeeded(e: GGUFEngine, outcome: GenOutcome) {
+        if (!summarizeLong || outcome.stop == "Cancelled" || outcome.tooHot || !isCool()) return
+        val batch = RollingSummary.next(messages.toList(), summarized, outcome.forgotten) ?: return
+        streamingText = "Résumé des anciens échanges… (« Arrêter » pour passer)"
+        val watch = scope.launch {
+            while (isActive) {
+                delay(THERMAL_PERIOD_MS)
+                sampleThermal(e)
+            }
+        }
+        val request = RollingSummary.request(summary, batch)
+        e.generateStream(request, RollingSummary.MAX_TOKENS) { true }.onSuccess {
+            if ((it.stop == "EndOfTurn" || it.stop == "MaxTokens") && it.text.isNotBlank()) {
+                summary = it.text.trim()
+                summarized = batch.upTo
+            }
+        }
+        watch.cancel()
+        thermalHot = false
     }
 
     fun toggleRemember() {
@@ -435,7 +479,7 @@ object OellRuntime {
             val shown = StringBuilder(start)
             var lastPost = 0L
             val memory = if (remember) archive else ""
-            val result = e.generateStream(history, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory) { piece ->
+            val result = e.generateStream(history, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory, summary) { piece ->
                 shown.append(piece)
                 val now = SystemClock.uptimeMillis()
                 if (now - lastPost >= STREAM_PERIOD_MS) {
@@ -468,6 +512,7 @@ object OellRuntime {
                     lastStats = statsBefore // garde le bouton « Continuer »
                     chatError = it.message ?: it.javaClass.simpleName
                 }
+            result.getOrNull()?.let { summarizeIfNeeded(e, it) }
             streamingText = ""
             generating = false
         }
@@ -502,6 +547,8 @@ object OellRuntime {
             archive = ConversationJournal.build(archive, ConversationJournal.turns(messages.drop(journalStart)))
         }
         journalStart = 0
+        summary = ""
+        summarized = 0
         messages.clear()
         lastStats = null
         streamingText = ""

@@ -112,6 +112,25 @@ fun MemoryScreen(onBack: () -> Unit) {
             }
 
             Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+                Text(text = "Résumé des longues conversations", style = OellType.cardTitle)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Quand d'anciens échanges ne tiennent plus, le modèle les résume après sa réponse, " +
+                        "si le téléphone n'est pas chaud. Cela prend quelques minutes et de la batterie.",
+                    style = OellType.body,
+                )
+                Spacer(Modifier.height(12.dp))
+                GlassButton(
+                    text = if (OellRuntime.summarizeLong) "Activé" else "Désactivé",
+                    onClick = OellRuntime::toggleSummary,
+                )
+                if (OellRuntime.summary.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(text = OellRuntime.summary, style = OellType.footer)
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
                 Text(text = "Souvenirs des conversations", style = OellType.cardTitle)
                 Spacer(Modifier.height(6.dp))
                 Text(

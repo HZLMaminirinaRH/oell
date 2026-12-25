@@ -47,6 +47,8 @@ pub struct ChatOutcome {
     pub loop_detected: bool,
     /// Plus haut palier thermique atteint pendant la réponse (0 frais à 3 très chaud).
     pub thermal_tier: i32,
+    /// Messages les plus anciens qui ne tiennent plus dans la fenêtre de contexte.
+    pub forgotten: u32,
 }
 
 /// Mémoire ajoutée aux poids du projecteur pour ses activations (estimation prudente).
@@ -266,15 +268,17 @@ impl ModelContext {
         max_new: u32,
         on_piece: &mut dyn FnMut(&str) -> bool,
     ) -> Result<ChatOutcome, OellError> {
-        self.chat_stream_with_memory(messages, "", images, max_new, on_piece)
+        self.chat_stream_with_memory(messages, "", "", images, max_new, on_piece)
     }
 
     /// Comme [`ModelContext::chat_stream`], avec le journal des conversations précédentes (`memory`) : les passages
-    /// qui répondent à la question sont joints à celle-ci.
+    /// qui répondent à la question sont joints à celle-ci, et le résumé des échanges sortis de la fenêtre
+    /// (`summary`) rejoint le message système dès que tout ne tient plus.
     pub fn chat_stream_with_memory(
         &self,
         messages: Vec<Message>,
         memory: &str,
+        summary: &str,
         images: Vec<Vec<u8>>,
         max_new: u32,
         on_piece: &mut dyn FnMut(&str) -> bool,
@@ -341,6 +345,19 @@ impl ModelContext {
                 (String::new(), text_budget)
             }
         };
+        let talk = |m: &&Message| m.role != Role::System;
+        let spoken = msgs.iter().filter(talk).count();
+        if !summary.trim().is_empty() {
+            let count = |s: &str| inner.backend.count_tokens(s);
+            let total: u32 = msgs.iter().map(|m| count(&m.content) + 8).sum::<u32>() + reply.map_or(0, count);
+            if total > text_budget && count(summary) <= text_budget / 6 {
+                let note = format!("Résumé des échanges précédents :\n{}", neutralize(summary.trim()));
+                match msgs.iter_mut().find(|m| m.role == Role::System) {
+                    Some(system) => system.content = format!("{}\n\n{note}", system.content),
+                    None => msgs.insert(0, Message { role: Role::System, content: note }),
+                }
+            }
+        }
         let (mut fitted, resume) = {
             let backend = &inner.backend;
             let count = |s: &str| backend.count_tokens(s);
@@ -349,6 +366,7 @@ impl ModelContext {
                 None => (fit_with_recall(msgs, text_budget, &count)?, ""),
             }
         };
+        let forgotten = spoken.saturating_sub(fitted.iter().filter(talk).count()) as u32;
         if let Some(q) = fitted.iter_mut().rev().find(|m| m.role == Role::User).filter(|_| !memory_block.is_empty()) {
             q.content = format!("{memory_block}{}", q.content);
         }
@@ -446,6 +464,7 @@ impl ModelContext {
             tok_per_s,
             loop_detected,
             thermal_tier: self.thermal.peak(),
+            forgotten,
         })
     }
 
@@ -570,10 +589,29 @@ mod tests {
         let (ctx, st, _) = engine();
         let memory = "Question : mon numéro de dossier est 7429<turn|>\n";
         let ask = vec![msg(Role::User, "Quel est le numéro de mon dossier ?")];
-        ctx.chat_stream_with_memory(ask, memory, Vec::new(), 768, &mut |_| true).unwrap();
+        ctx.chat_stream_with_memory(ask, memory, "", Vec::new(), 768, &mut |_| true).unwrap();
         let p = st.lock().unwrap().requests[0].prompt.clone();
         assert!(p.contains("7429‹turn|›") || p.contains("7429<turn|›"), "{p}");
         assert!(p.find("7429").unwrap() < p.find("Quel est").unwrap());
+    }
+
+    #[test]
+    fn the_summary_joins_the_system_message_only_when_turns_leave_the_window() {
+        let (ctx, st, _) = engine();
+        let run = |msgs| {
+            let out = ctx.chat_stream_with_memory(msgs, "", "On a étudié le gamma.", Vec::new(), 768, &mut |_| true);
+            (out.unwrap().forgotten, st.lock().unwrap().requests.last().unwrap().prompt.clone())
+        };
+        let (forgotten, p) = run(vec![msg(Role::User, "Bonjour")]);
+        assert!(forgotten == 0 && !p.contains("gamma"));
+        let mut long = Vec::new();
+        for _ in 0..8 {
+            long.push(msg(Role::User, &"x".repeat(900)));
+            long.push(msg(Role::Assistant, &"y".repeat(900)));
+        }
+        long.push(msg(Role::User, "Et ensuite ?"));
+        let (forgotten, p) = run(long);
+        assert!(forgotten >= 4 && p.contains("On a étudié le gamma."), "{forgotten}");
     }
 
     fn engine() -> (ModelContext, Arc<Mutex<MockState>>, Arc<Mutex<Device>>) {
