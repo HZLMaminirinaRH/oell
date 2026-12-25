@@ -19,6 +19,7 @@ pub mod llama;
 pub mod model;
 pub mod ocrprep;
 pub mod policy;
+pub mod recall;
 pub mod template;
 pub mod thermal;
 pub mod vision;

@@ -20,10 +20,9 @@ use crate::backend::Backend;
 use crate::device::{Device, MB};
 use crate::error::OellError;
 use crate::gguf;
-use crate::inference::{
-    fit_messages, fit_resume, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW,
-};
+use crate::inference::{fit_resume, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW};
 use crate::policy::{plan, CostModel, Limits, PlanInput, Policy};
+use crate::recall::fit_with_recall;
 use crate::template::{neutralize, Gemma4Template, Message, Role};
 use crate::thermal::{self, Pacer, ThermalState};
 use crate::vision;
@@ -320,7 +319,7 @@ impl ModelContext {
             let count = |s: &str| backend.count_tokens(s);
             match reply {
                 Some(r) => fit_resume(msgs, r, text_budget, &count)?,
-                None => (fit_messages(msgs, text_budget, &count)?, ""),
+                None => (fit_with_recall(msgs, text_budget, &count)?, ""),
             }
         };
         vision::attach_markers(&mut fitted, images.len())?;
@@ -495,7 +494,8 @@ mod tests {
             msg(Role::Assistant, &"c".repeat(4500)),
         ];
         let p = prompt_of(&ctx, &st, msgs);
-        assert!(!p.contains("aaa") && p.contains("question"));
+        // le vieux message est oublié ; seul son début est rappelé
+        assert!(!p.contains(&"a".repeat(1000)) && p.contains("question"));
         let tail = p.split("<|turn>model\n").last().unwrap();
         assert!(crate::inference::approx_tokens(tail) <= 256 && tail.len() > 700);
     }
@@ -660,7 +660,8 @@ mod tests {
         msgs.push(Message { role: Role::User, content: "DERNIÈRE".into() });
         ctx.chat(msgs, vec![], 1024).unwrap();
         let p = st.lock().unwrap().requests[0].prompt.clone();
-        assert!(p.contains("DERNIÈRE") && !p.contains("question 0 "));
+        // le plus vieux tour n'est plus rejoué (il peut seulement revenir en extrait)
+        assert!(p.contains("DERNIÈRE") && !p.contains("<|turn>user\nquestion 0 "));
         assert!(crate::inference::approx_tokens(&p) <= 4096 - 1024 + 64);
     }
 

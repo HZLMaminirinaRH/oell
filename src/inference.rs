@@ -128,12 +128,12 @@ pub fn fit_resume<'a>(
         return Err(OellError::PromptTooLong { tokens: fixed.saturating_add(count(reply)), budget });
     }
     let kept = tail_within(reply, limit, count);
-    let fitted = fit_messages(msgs, budget - count(kept), count)?;
+    let fitted = crate::recall::fit_with_recall(msgs, budget - count(kept), count)?;
     Ok((fitted, kept))
 }
 
 /// Plus longue fin de `s` tenant dans `limit` jetons (dichotomie sur les frontières de caractères).
-fn tail_within<'a>(s: &'a str, limit: u32, count: &dyn Fn(&str) -> u32) -> &'a str {
+pub(crate) fn tail_within<'a>(s: &'a str, limit: u32, count: &dyn Fn(&str) -> u32) -> &'a str {
     if count(s) <= limit {
         return s;
     }
