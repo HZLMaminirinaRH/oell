@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.oell.engine.ChatMessage
+import com.oell.engine.ConversationJournal
 import com.oell.engine.FoundModel
 import com.oell.engine.GGUFEngine
 import com.oell.engine.GenOutcome
@@ -55,6 +56,8 @@ object OellRuntime {
     private const val KEY_PROFILE = "profile"
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val KEY_SPEAK = "speak"
+    private const val KEY_REMEMBER = "remember"
+    private const val JOURNAL_FILE = "journal.txt"
     private const val KEY_FOLDER = "model_folder"
     private const val MAX_TOKENS = 768
     private const val STREAM_PERIOD_MS = 60L
@@ -98,6 +101,17 @@ object OellRuntime {
     var speakReplies by mutableStateOf(false)
         private set
     private var speaker: Speaker? = null
+    /** Se souvenir des conversations (choix de l'utilisateur, désactivé au départ). */
+    var remember by mutableStateOf(false)
+        private set
+    /** Taille du journal, en caractères. */
+    var journalSize by mutableStateOf(0)
+        private set
+    /** Journal tel qu'il était au début de cette conversation : elle n'a pas à se rappeler elle-même. */
+    private var archive = ""
+    /** Premier message de cette conversation à inscrire au journal. */
+    private var journalStart = 0
+    private val journalWriter = Dispatchers.IO.limitedParallelism(1)
     /** Les .gguf du dossier choisi. */
     val folderModels = mutableStateListOf<FoundModel>()
     var hasFolder by mutableStateOf(false)
@@ -124,6 +138,9 @@ object OellRuntime {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
         speakReplies = prefs.getBoolean(KEY_SPEAK, false)
+        remember = prefs.getBoolean(KEY_REMEMBER, false)
+        archive = runCatching { File(ctx.filesDir, JOURNAL_FILE).readText() }.getOrDefault("")
+        journalSize = archive.length
         speaker = Speaker(ctx) { problem ->
             speakReplies = false
             chatError = problem
@@ -149,6 +166,34 @@ object OellRuntime {
         val clean = SystemPrompts.cleanProfile(text)
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PROFILE, clean).apply()
         profile = clean
+    }
+
+    fun toggleRemember() {
+        val ctx = appContext ?: return
+        remember = !remember
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_REMEMBER, remember).apply()
+    }
+
+    /** Efface le journal. Ce qui a déjà été dit n'y reviendra pas. */
+    fun forgetConversations() {
+        val ctx = appContext ?: return
+        archive = ""
+        journalSize = 0
+        journalStart = messages.size
+        scope.launch(journalWriter) { File(ctx.filesDir, JOURNAL_FILE).delete() }
+    }
+
+    private fun writeJournal() {
+        val ctx = appContext ?: return
+        val text = ConversationJournal.build(archive, ConversationJournal.turns(messages.drop(journalStart)))
+        journalSize = text.length
+        scope.launch(journalWriter) {
+            runCatching {
+                val part = File(ctx.filesDir, "$JOURNAL_FILE.part")
+                part.writeText(text)
+                part.renameTo(File(ctx.filesDir, JOURNAL_FILE))
+            }
+        }
     }
 
     fun toggleSpeech() {
@@ -389,7 +434,8 @@ object OellRuntime {
             }
             val shown = StringBuilder(start)
             var lastPost = 0L
-            val result = e.generateStream(history, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0) { piece ->
+            val memory = if (remember) archive else ""
+            val result = e.generateStream(history, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory) { piece ->
                 shown.append(piece)
                 val now = SystemClock.uptimeMillis()
                 if (now - lastPost >= STREAM_PERIOD_MS) {
@@ -412,6 +458,7 @@ object OellRuntime {
                     // Réponse coupée : ses sauts de ligne finaux servent à la reprise.
                     val kept = if (outcome.truncated) full else full.trimEnd()
                     if (kept.isNotBlank()) messages.add(ChatMessage(Role.ASSISTANT, kept))
+                    if (remember) writeJournal()
                     lastStats = outcome
                     speaker?.feed(voice, shown.toString(), last = true)
                     if (outcome.tooHot) chatError = "Génération arrêtée : l'appareil est trop chaud. Laissez-le refroidir."
@@ -450,6 +497,11 @@ object OellRuntime {
 
     fun clearChat() {
         speaker?.stop()
+        // La conversation effacée de l'écran rejoint les souvenirs de la suivante.
+        if (remember && messages.size > journalStart) {
+            archive = ConversationJournal.build(archive, ConversationJournal.turns(messages.drop(journalStart)))
+        }
+        journalStart = 0
         messages.clear()
         lastStats = null
         streamingText = ""

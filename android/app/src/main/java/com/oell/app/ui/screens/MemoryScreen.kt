@@ -110,6 +110,33 @@ fun MemoryScreen(onBack: () -> Unit) {
                     Text(text = "Enregistré : pris en compte dès le prochain message.", style = OellType.footer)
                 }
             }
+
+            Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+                Text(text = "Souvenirs des conversations", style = OellType.cardTitle)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Les échanges sont gardés dans l'application, sur ce téléphone. Dans une nouvelle " +
+                        "conversation, les passages qui concernent votre question sont rappelés au modèle.",
+                    style = OellType.body,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "≈ ${(OellRuntime.journalSize + 999) / 1000} Ko gardés (200 000 caractères au plus)",
+                    style = OellType.footer,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        text = if (OellRuntime.remember) "Activés" else "Désactivés",
+                        onClick = OellRuntime::toggleRemember,
+                    )
+                    GlassButton(
+                        text = "Tout oublier",
+                        onClick = OellRuntime::forgetConversations,
+                        enabled = OellRuntime.journalSize > 0,
+                    )
+                }
+            }
         }
     }
 }

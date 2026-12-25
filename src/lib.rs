@@ -157,12 +157,21 @@ pub fn parse_messages(json: &str) -> Result<Vec<Message>, OellError> {
         return Err(OellError::InvalidArgument(format!("1 à {MAX_MESSAGES} messages attendus")));
     }
     wire.into_iter()
+        .filter(|w| w.role != MEMORY_ROLE)
         .map(|w| {
             Role::parse(&w.role)
                 .map(|role| Message { role, content: w.content })
                 .ok_or_else(|| OellError::InvalidArgument(format!("rôle inconnu : {}", w.role)))
         })
         .collect()
+}
+
+/// Rôle sous lequel Kotlin joint le journal des conversations précédentes (ce n'est pas un tour de parole).
+const MEMORY_ROLE: &str = "memory";
+
+fn memory_of(json: &str) -> String {
+    let wire: Vec<WireMessage> = serde_json::from_str(json).unwrap_or_default();
+    wire.into_iter().filter(|w| w.role == MEMORY_ROLE).map(|w| w.content).collect()
 }
 
 /// Copie l'image reçue de Kotlin ; la taille est vérifiée AVANT la copie (pas d'allocation démesurée).
@@ -297,16 +306,19 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateChatStream(
 ) -> jstring {
     guarded(&mut env, ptr::null_mut(), |env| {
         let ctx = lookup(handle)?;
-        let messages = parse_messages(&read_jstring(env, &messages_json)?)?;
+        let json = read_jstring(env, &messages_json)?;
+        let messages = parse_messages(&json)?;
+        let memory = memory_of(&json);
         let images = if image_bytes.is_null() {
             Vec::new()
         } else {
             ctx.set_image_tokens(u32::try_from(image_tokens).unwrap_or(0));
             vec![read_image(env, &image_bytes)?]
         };
-        let outcome = ctx.chat_stream(messages, images, clamp_max_tokens(max_tokens), &mut |piece| {
-            send_piece(env, &listener, piece)
-        })?;
+        let outcome =
+            ctx.chat_stream_with_memory(messages, &memory, images, clamp_max_tokens(max_tokens), &mut |piece| {
+                send_piece(env, &listener, piece)
+            })?;
         to_jstring(env, &outcome_json(&outcome))
     })
 }
@@ -467,6 +479,8 @@ mod tests {
         .unwrap();
         assert_eq!(ok.len(), 3);
         assert_eq!(ok[2].role, Role::Assistant);
+        let with = r#"[{"role":"user","content":"u"},{"role":"memory","content":"m"}]"#;
+        assert_eq!((parse_messages(with).unwrap().len(), memory_of(with)), (1, "m".to_string()));
         assert!(parse_messages("[]").is_err());
         assert!(parse_messages("pas du json").is_err());
         assert!(parse_messages(r#"[{"role":"root","content":"x"}]"#).is_err());

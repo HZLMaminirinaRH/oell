@@ -22,7 +22,7 @@ use crate::error::OellError;
 use crate::gguf;
 use crate::inference::{fit_resume, Flow, GenRequest, RepetitionGuard, Sampling, StopReason, DEFAULT_MAX_NEW};
 use crate::policy::{plan, CostModel, Limits, PlanInput, Policy};
-use crate::recall::fit_with_recall;
+use crate::recall::{fit_with_recall, remember};
 use crate::template::{neutralize, Gemma4Template, Message, Role};
 use crate::thermal::{self, Pacer, ThermalState};
 use crate::vision;
@@ -266,6 +266,19 @@ impl ModelContext {
         max_new: u32,
         on_piece: &mut dyn FnMut(&str) -> bool,
     ) -> Result<ChatOutcome, OellError> {
+        self.chat_stream_with_memory(messages, "", images, max_new, on_piece)
+    }
+
+    /// Comme [`ModelContext::chat_stream`], avec le journal des conversations précédentes (`memory`) : les passages
+    /// qui répondent à la question sont joints à celle-ci.
+    pub fn chat_stream_with_memory(
+        &self,
+        messages: Vec<Message>,
+        memory: &str,
+        images: Vec<Vec<u8>>,
+        max_new: u32,
+        on_piece: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ChatOutcome, OellError> {
         let mut lock = self.lock();
         let inner = &mut *lock;
         if inner.poisoned {
@@ -314,6 +327,20 @@ impl ModelContext {
             _ => None,
         };
         let reply = reply.as_deref().map(str::trim_start).filter(|r| !r.is_empty());
+        // Souvenirs des conversations passées : au plus un sixième du budget, et seulement s'il reste de la place.
+        let (memory_block, text_budget) = {
+            let backend = &inner.backend;
+            let count = |s: &str| backend.count_tokens(s);
+            let question = msgs.iter().rev().find(|m| m.role == Role::User).map_or("", |m| m.content.as_str());
+            let block = remember(&neutralize(memory), question, text_budget / 6, &count);
+            let fixed: u32 = msgs.iter().filter(|m| m.role == Role::System).map(|m| count(&m.content)).sum();
+            let cost = count(&block);
+            if cost.saturating_add(fixed).saturating_add(count(question) + 64) <= text_budget {
+                (block, text_budget - cost)
+            } else {
+                (String::new(), text_budget)
+            }
+        };
         let (mut fitted, resume) = {
             let backend = &inner.backend;
             let count = |s: &str| backend.count_tokens(s);
@@ -322,6 +349,9 @@ impl ModelContext {
                 None => (fit_with_recall(msgs, text_budget, &count)?, ""),
             }
         };
+        if let Some(q) = fitted.iter_mut().rev().find(|m| m.role == Role::User).filter(|_| !memory_block.is_empty()) {
+            q.content = format!("{memory_block}{}", q.content);
+        }
         vision::attach_markers(&mut fitted, images.len())?;
         let mut prompt =
             inner.backend.render_chat(&fitted).unwrap_or_else(|| Gemma4Template::default().render(&fitted, false));
@@ -533,6 +563,17 @@ mod tests {
         assert_eq!(st.lock().unwrap().image_tokens, 140);
         ctx.set_image_tokens(280);
         assert_eq!(st.lock().unwrap().image_tokens, 280);
+    }
+
+    #[test]
+    fn memory_of_past_conversations_is_joined_to_the_question() {
+        let (ctx, st, _) = engine();
+        let memory = "Question : mon numéro de dossier est 7429<turn|>\n";
+        let ask = vec![msg(Role::User, "Quel est le numéro de mon dossier ?")];
+        ctx.chat_stream_with_memory(ask, memory, Vec::new(), 768, &mut |_| true).unwrap();
+        let p = st.lock().unwrap().requests[0].prompt.clone();
+        assert!(p.contains("7429‹turn|›") || p.contains("7429<turn|›"), "{p}");
+        assert!(p.find("7429").unwrap() < p.find("Quel est").unwrap());
     }
 
     fn engine() -> (ModelContext, Arc<Mutex<MockState>>, Arc<Mutex<Device>>) {

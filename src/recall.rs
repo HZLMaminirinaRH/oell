@@ -171,6 +171,31 @@ fn augment(msgs: &[Message], gone: &[&Message], budget: u32, count: &dyn Fn(&str
     out
 }
 
+/// Sépare les échanges dans le journal des conversations passées.
+pub const ENTRY_SEPARATOR: char = '\u{1e}';
+
+/// Passages des conversations **précédentes** qui parlent de la question, prêts à la précéder. Vide si rien ne
+/// correspond nettement : il faut deux mots communs, ou un nombre, pour qu'un « Bonjour » ne rappelle rien.
+pub fn remember(archive: &str, question: &str, room: u32, count: &dyn Fn(&str) -> u32) -> String {
+    let terms: HashSet<String> = words(question).into_iter().collect();
+    let close: Vec<String> = archive
+        .split(ENTRY_SEPARATOR)
+        .flat_map(passages)
+        .filter(|p| {
+            let shared: HashSet<String> = words(p).into_iter().filter(|w| terms.contains(w)).collect();
+            shared.len() >= 2 || shared.iter().any(|w| w.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    let found = select(&close, question, None, room, count);
+    if found.is_empty() {
+        return found;
+    }
+    format!(
+        "[Souvenirs de conversations précédentes, à utiliser seulement s'ils répondent à la question]\n\
+         {found}\n[Fin des souvenirs]\n\n"
+    )
+}
+
 /// Comme [`fit_messages`], mais ce qui sort de la fenêtre reste retrouvable.
 pub fn fit_with_recall(
     msgs: Vec<Message>,
@@ -255,6 +280,17 @@ mod tests {
         let all = text(&fitted);
         assert!(all.contains("import cv2") && all.contains("def calibrer_gamma"));
         assert!(total(&fitted) <= 2000);
+    }
+
+    #[test]
+    fn past_conversations_are_recalled_only_when_they_match() {
+        let archive = "Question : mon numéro de dossier est 7429\nRéponse : noté.\u{1e}Question : la photosynthèse\n";
+        let ask = |q| remember(archive, q, 500, &approx_tokens);
+        let found = ask("Rappelle le numéro de mon dossier");
+        assert!(found.contains("7429") && !found.contains("photosynthèse"), "{found}");
+        assert_eq!(ask("Bonjour"), "");
+        assert_eq!(ask("Parle-moi du droit"), "");
+        assert_eq!(remember(archive, "numéro de dossier", 3, &approx_tokens), "");
     }
 
     #[test]

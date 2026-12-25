@@ -100,12 +100,13 @@ class GGUFEngine(context: Context) : AutoCloseable {
         maxTokens: Int = 1024,
         image: ByteArray? = null,
         imageTokens: Int = 0,
+        memory: String = "",
         onPiece: (String) -> Boolean,
     ): Result<GenOutcome> =
         withContext(dispatcher) {
             attempt {
                 val json = nativeGenerateChatStream(
-                    requireHandle(), toJson(messages), maxTokens, image, imageTokens, TokenListener(onPiece),
+                    requireHandle(), toJson(messages, memory), maxTokens, image, imageTokens, TokenListener(onPiece),
                 )
                 parseOutcome(json)
             }
@@ -173,9 +174,10 @@ class GGUFEngine(context: Context) : AutoCloseable {
             )
         }
 
-    private fun toJson(messages: List<ChatMessage>): String =
+    private fun toJson(messages: List<ChatMessage>, memory: String = ""): String =
         JSONArray().also { arr ->
             messages.forEach { arr.put(JSONObject().put("role", it.role.wire).put("content", it.content)) }
+            if (memory.isNotEmpty()) arr.put(JSONObject().put("role", "memory").put("content", memory))
         }.toString()
 
     private external fun nativeInitEngine(fdModel: Int, contextSize: Int, threads: Int): Long
