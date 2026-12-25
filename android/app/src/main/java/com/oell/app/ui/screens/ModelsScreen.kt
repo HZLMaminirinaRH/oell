@@ -2,6 +2,8 @@ package com.oell.app.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +21,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,6 +33,7 @@ import com.oell.app.ui.components.GlassButton
 import com.oell.app.ui.components.glass
 import com.oell.app.ui.theme.OellColors
 import com.oell.app.ui.theme.OellType
+import com.oell.engine.ModelNames
 import java.util.Locale
 
 private val Warning = Color(0xFFE5A07A)
@@ -49,7 +53,11 @@ fun ModelsScreen(onBack: () -> Unit) {
     val mmprojPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) OellRuntime.pickMmproj(uri)
     }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) OellRuntime.pickFolder(uri)
+    }
     val copying = OellRuntime.copyProgress
+    LaunchedEffect(Unit) { OellRuntime.scanFolder() }
 
     Column(
         modifier = Modifier
@@ -61,6 +69,8 @@ fun ModelsScreen(onBack: () -> Unit) {
         PageHeader("Modèles GGUF", "Choisissez vos cerveaux.", onBack)
         Spacer(Modifier.height(20.dp))
 
+        FolderCard(enabled = copying == null, onPickFolder = { folderPicker.launch(null) })
+        Spacer(Modifier.height(14.dp))
         FileCard(
             title = "Modèle principal",
             hint = "Fichier .gguf (≈ 3,8 Go pour Gemma 4 E4B Q3_K_M), lu en place : aucune copie.",
@@ -82,6 +92,48 @@ fun ModelsScreen(onBack: () -> Unit) {
         )
         Spacer(Modifier.height(14.dp))
         EngineCard()
+    }
+}
+
+/** Les .gguf d'un dossier : un toucher choisit le modèle, ou le projecteur si son nom contient « mmproj ». */
+@Composable
+private fun FolderCard(enabled: Boolean, onPickFolder: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+        Text(text = "Dossier des modèles", style = OellType.cardTitle)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Par exemple Documents/Modeles. Android refuse la racine et le dossier Download.",
+            style = OellType.cardSubtitle,
+        )
+        Spacer(Modifier.height(10.dp))
+        for (file in OellRuntime.folderModels) {
+            val projector = ModelNames.isProjector(file.name)
+            val current = if (projector) OellRuntime.mmproj else OellRuntime.model
+            val chosen = current?.name == file.name && current.sizeBytes == file.sizeBytes
+            Text(
+                text = (if (chosen) "✓ " else "") + file.name + " · " + sizeLabel(file.sizeBytes) +
+                    if (projector) " · vision" else "",
+                style = OellType.body,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled && !chosen) {
+                        if (projector) OellRuntime.pickMmproj(file.uri) else OellRuntime.pickModel(file.uri)
+                    }
+                    .padding(vertical = 10.dp),
+            )
+        }
+        when {
+            OellRuntime.scanning -> Text(text = "Recherche…", style = OellType.cardSubtitle)
+            OellRuntime.hasFolder && OellRuntime.folderModels.isEmpty() ->
+                Text(text = "Aucun fichier .gguf dans ce dossier.", style = OellType.cardSubtitle)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassButton(text = "Choisir le dossier", onClick = onPickFolder, enabled = enabled)
+            if (OellRuntime.hasFolder) {
+                GlassButton(text = "Actualiser", onClick = OellRuntime::scanFolder, enabled = !OellRuntime.scanning)
+            }
+        }
     }
 }
 

@@ -13,8 +13,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.oell.engine.ChatMessage
+import com.oell.engine.FoundModel
 import com.oell.engine.GGUFEngine
 import com.oell.engine.GenOutcome
+import com.oell.engine.ModelFolder
+import com.oell.engine.ModelNames
 import com.oell.engine.Role
 import com.oell.engine.StorageManager
 import com.oell.engine.SystemPrompts
@@ -52,6 +55,7 @@ object OellRuntime {
     private const val KEY_PROFILE = "profile"
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val KEY_SPEAK = "speak"
+    private const val KEY_FOLDER = "model_folder"
     private const val MAX_TOKENS = 768
     private const val STREAM_PERIOD_MS = 60L
     private const val THERMAL_PERIOD_MS = 3000L
@@ -94,6 +98,12 @@ object OellRuntime {
     var speakReplies by mutableStateOf(false)
         private set
     private var speaker: Speaker? = null
+    /** Les .gguf du dossier choisi. */
+    val folderModels = mutableStateListOf<FoundModel>()
+    var hasFolder by mutableStateOf(false)
+        private set
+    var scanning by mutableStateOf(false)
+        private set
     /** Le projecteur de vision est chargé et correspond au modèle. */
     var visionReady by mutableStateOf(false)
         private set
@@ -119,7 +129,11 @@ object OellRuntime {
             chatError = problem
         }.also { it.enabled = speakReplies }
         val uri = prefs.getString(KEY_MODEL_URI, null)?.let(Uri::parse)
-        val stillGranted = uri != null && ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+        // Un fichier choisi dans le dossier est couvert par l'accès accordé au dossier.
+        val stillGranted = uri != null && ctx.contentResolver.persistedUriPermissions.any {
+            it.isReadPermission && (it.uri == uri || ModelNames.isInTree(uri.toString(), it.uri.toString()))
+        }
+        hasFolder = prefs.getString(KEY_FOLDER, null) != null
         if (stillGranted) {
             model = PickedFile(prefs.getString(KEY_MODEL_NAME, null) ?: "modèle.gguf", prefs.getLong(KEY_MODEL_SIZE, 0L))
         }
@@ -145,6 +159,42 @@ object OellRuntime {
     }
 
     // ───────────── Choix des fichiers ─────────────
+
+    fun pickFolder(tree: Uri) {
+        val ctx = appContext ?: return
+        val resolver = ctx.contentResolver
+        try {
+            resolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            notice = "L'accès à ce dossier ne peut pas être gardé."
+        }
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val old = prefs.getString(KEY_FOLDER, null)
+        // L'ancien accès n'est rendu que si le modèle choisi n'en dépend pas.
+        if (old != null && old != tree.toString() &&
+            !ModelNames.isInTree(prefs.getString(KEY_MODEL_URI, null).orEmpty(), old)
+        ) {
+            runCatching { resolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        prefs.edit().putString(KEY_FOLDER, tree.toString()).apply()
+        hasFolder = true
+        scanFolder()
+    }
+
+    fun scanFolder() {
+        val ctx = appContext ?: return
+        val tree = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FOLDER, null) ?: return
+        if (scanning) return
+        scanning = true
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { ModelFolder.scan(ctx.contentResolver, Uri.parse(tree)) } }
+            scanning = false
+            folderModels.clear()
+            result
+                .onSuccess { folderModels.addAll(it) }
+                .onFailure { notice = "Dossier illisible : choisissez-le de nouveau." }
+        }
+    }
 
     fun pickModel(uri: Uri) {
         val ctx = appContext ?: return
