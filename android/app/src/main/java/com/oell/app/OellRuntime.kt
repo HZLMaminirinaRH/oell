@@ -216,6 +216,7 @@ object OellRuntime {
         val ctx = appContext ?: return
         remember = !remember
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_REMEMBER, remember).apply()
+        if (remember && messages.size > journalStart) writeJournal() // la conversation en cours est gardée aussitôt
     }
 
     /** Efface le journal. Ce qui a déjà été dit n'y reviendra pas. */

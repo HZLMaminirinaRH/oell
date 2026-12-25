@@ -20,6 +20,22 @@ object SpeechText {
         return if (space > from) space + 1 else from
     }
 
+    private val ENGLISH = setOf(
+        "the", "and", "is", "are", "of", "to", "you", "that", "with", "for", "this", "it", "can", "your", "not",
+        "be", "have", "what", "how", "will", "here", "thank", "hello", "welcome",
+    )
+    private val FRENCH = setOf(
+        "le", "la", "les", "et", "est", "des", "de", "un", "une", "vous", "que", "avec", "pour", "ce", "il", "pas",
+        "dans", "qui", "je", "au", "du", "en", "sur", "merci", "bonjour",
+    )
+
+    /** La phrase est-elle en anglais ? Dans le doute, non : le français est la langue de l'application. */
+    fun isEnglish(text: String): Boolean {
+        val words = text.lowercase().split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+        val english = words.count { it in ENGLISH }
+        return english > 0 && english > words.count { it in FRENCH }
+    }
+
     /** Retire ce que la voix épellerait : marques Markdown et LaTeX, puces, espaces en trop. */
     fun clean(text: String): String =
         text.replace(Regex("(?m)^\\s*[-•*+]\\s+"), "")

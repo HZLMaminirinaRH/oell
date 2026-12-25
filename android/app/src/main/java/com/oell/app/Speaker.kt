@@ -2,6 +2,7 @@ package com.oell.app
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import com.oell.engine.SpeechText
 import java.util.Locale
 
@@ -12,6 +13,8 @@ import java.util.Locale
 class Speaker(private val context: Context, private val onProblem: (String) -> Unit) {
     private var tts: TextToSpeech? = null
     private var ready = false
+    private var french: Voice? = null
+    private var english: Voice? = null
     private val pending = mutableListOf<String>()
     private var session = 0
     private var done = 0
@@ -57,6 +60,9 @@ class Speaker(private val context: Context, private val onProblem: (String) -> U
     private fun say(chunk: String) {
         val engine = tts
         if (engine != null && ready) {
+            // Sans voix anglaise hors ligne, la voix française lit tout.
+            val voice = if (SpeechText.isEnglish(chunk)) english ?: french else french
+            voice?.let { engine.setVoice(it) }
             engine.speak(chunk, TextToSpeech.QUEUE_ADD, null, "oell-${chunk.hashCode()}")
         } else {
             pending.add(chunk)
@@ -69,7 +75,7 @@ class Speaker(private val context: Context, private val onProblem: (String) -> U
             val engine = tts
             if (status != TextToSpeech.SUCCESS || engine == null) {
                 fail("La synthèse vocale de l'appareil ne démarre pas.")
-            } else if (!useOfflineFrenchVoice(engine)) {
+            } else if (!useOfflineVoices(engine)) {
                 fail("Aucune voix française hors ligne : installez-la dans les réglages Android (synthèse vocale).")
             } else {
                 ready = true
@@ -80,15 +86,20 @@ class Speaker(private val context: Context, private val onProblem: (String) -> U
         }
     }
 
-    private fun useOfflineFrenchVoice(engine: TextToSpeech): Boolean =
+    /** Retient la meilleure voix hors ligne de chaque langue ; la française est indispensable. */
+    private fun useOfflineVoices(engine: TextToSpeech): Boolean =
         runCatching {
-            val usable = engine.voices.orEmpty().filter {
-                it.locale.language == Locale.FRENCH.language &&
-                    !it.isNetworkConnectionRequired &&
-                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features
-            }
-            val best = usable.maxByOrNull { it.quality } ?: error("aucune voix")
-            engine.setVoice(best) == TextToSpeech.SUCCESS
+            fun best(language: Locale): Voice? = engine.voices.orEmpty()
+                .filter {
+                    it.locale.language == language.language &&
+                        !it.isNetworkConnectionRequired &&
+                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features
+                }
+                .maxByOrNull { it.quality }
+            val main = best(Locale.FRENCH) ?: error("aucune voix")
+            french = main
+            english = best(Locale.ENGLISH)
+            engine.setVoice(main) == TextToSpeech.SUCCESS
         }.getOrDefault(false)
 
     private fun fail(message: String) {

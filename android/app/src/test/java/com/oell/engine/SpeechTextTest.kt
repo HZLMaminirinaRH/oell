@@ -24,6 +24,14 @@ class SpeechTextTest {
     }
 
     @Test
+    fun eachSentenceGetsItsLanguage() {
+        assertEquals(true, SpeechText.isEnglish("This is how you can open the file."))
+        assertEquals(true, SpeechText.isEnglish("Thank you."))
+        assertEquals(false, SpeechText.isEnglish("Voici la façon de lire the file avec une boucle."))
+        assertEquals(false, SpeechText.isEnglish("Dart."))
+    }
+
+    @Test
     fun markdownIsNotSpelledOut() {
         assertEquals("Titre un point en gras", SpeechText.clean("## Titre\n- un **point**\n* en `gras`"))
     }

@@ -119,9 +119,14 @@ fun MemoryScreen(onBack: () -> Unit) {
                         "si le téléphone n'est pas chaud. Cela prend quelques minutes et de la batterie.",
                     style = OellType.body,
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (OellRuntime.summarizeLong) "État : activé" else "État : désactivé",
+                    style = OellType.footer,
+                )
                 Spacer(Modifier.height(12.dp))
                 GlassButton(
-                    text = if (OellRuntime.summarizeLong) "Activé" else "Désactivé",
+                    text = if (OellRuntime.summarizeLong) "Désactiver" else "Activer",
                     onClick = OellRuntime::toggleSummary,
                 )
                 if (OellRuntime.summary.isNotEmpty()) {
@@ -140,13 +145,14 @@ fun MemoryScreen(onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "≈ ${(OellRuntime.journalSize + 999) / 1000} Ko gardés (200 000 caractères au plus)",
+                    text = (if (OellRuntime.remember) "État : activés" else "État : désactivés, rien n'est gardé") +
+                        " · ≈ ${(OellRuntime.journalSize + 999) / 1000} Ko (200 000 caractères au plus)",
                     style = OellType.footer,
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(
-                        text = if (OellRuntime.remember) "Activés" else "Désactivés",
+                        text = if (OellRuntime.remember) "Désactiver" else "Activer",
                         onClick = OellRuntime::toggleRemember,
                     )
                     GlassButton(
