@@ -128,6 +128,11 @@ int oell_ctx_set_threads(oell_ctx* c, int32_t n_threads);
  * défaut de ggml : 50) et utilise ces `n_threads`. 0 si succès. */
 int oell_ctx_set_poll(oell_ctx* c, int32_t poll, int32_t n_threads, char* err, size_t err_len);
 
+/* Paliers thermiques : avant chaque calcul, le moteur lit `*tier` (0 à 3, écrit par un autre fil) et applique
+ * `threads[palier]` et `polls[palier]` (4 entrées chacun). `tier` doit rester valide tant que les générations durent ;
+ * NULL = aucun réglage automatique. */
+void oell_ctx_set_gears(oell_ctx* c, const int32_t* tier, const int32_t* threads, const int32_t* polls);
+
 /* Vide la KV et le cache de préfixe. */
 void oell_ctx_reset(oell_ctx* c);
 

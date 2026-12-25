@@ -31,6 +31,8 @@ data class GenOutcome(
     val pausedSeconds: Double,
     val tokPerS: Double,
     val loop: Boolean,
+    /** Plus haut palier thermique atteint : 0 frais, 1 tiède, 2 chaud, 3 très chaud. */
+    val tier: Int = 0,
 ) {
     /** La réponse a été coupée par le plafond de jetons : elle peut être poursuivie. */
     val truncated: Boolean get() = stop == "MaxTokens"
@@ -167,6 +169,7 @@ class GGUFEngine(context: Context) : AutoCloseable {
                 pausedSeconds = it.optDouble("pausedSeconds", 0.0),
                 tokPerS = it.optDouble("tokPerS", 0.0),
                 loop = it.optBoolean("loop"),
+                tier = it.optInt("tier"),
             )
         }
 

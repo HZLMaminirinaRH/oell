@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Once};
 use std::time::Instant;
 
@@ -24,6 +24,7 @@ use crate::backend::Backend;
 use crate::error::OellError;
 use crate::inference::{approx_tokens, Flow, GenRequest, GenStats, Sampling, StopReason};
 use crate::policy::Policy;
+use crate::thermal::{gears, Gear};
 use crate::vision::{sniff, ImageFormat};
 
 mod ffi {
@@ -152,6 +153,7 @@ mod ffi {
         pub fn oell_ctx_free(c: *mut OellCtx);
         pub fn oell_ctx_n_ctx(c: *const OellCtx) -> i32;
         pub fn oell_ctx_reset(c: *mut OellCtx);
+        pub fn oell_ctx_set_gears(c: *mut OellCtx, tier: *const i32, threads: *const i32, polls: *const i32);
         pub fn oell_ctx_set_threads(c: *mut OellCtx, n_threads: i32) -> c_int;
         pub fn oell_ctx_set_poll(c: *mut OellCtx, poll: i32, n_threads: i32, err: *mut c_char, err_len: usize)
             -> c_int;
@@ -666,6 +668,14 @@ impl Context {
         self.n_ctx
     }
 
+    /// Suit le palier thermique pendant la génération. `tier` doit survivre aux générations de ce contexte.
+    pub fn set_gears(&mut self, tier: &AtomicI32, gears: [Gear; 4]) {
+        let threads = gears.map(|g| i32::try_from(g.threads).unwrap_or(1));
+        let polls = gears.map(|g| i32::try_from(g.poll).unwrap_or(0));
+        // SAFETY : `raw` est valide, les tableaux ont 4 éléments (copiés) et `AtomicI32` a la forme d'un `i32`.
+        unsafe { ffi::oell_ctx_set_gears(self.raw.as_ptr(), tier.as_ptr(), threads.as_ptr(), polls.as_ptr()) }
+    }
+
     /// Change le nombre de threads sans recréer le contexte : la KV est conservée.
     pub fn set_threads(&mut self, n_threads: u32) -> Result<(), OellError> {
         let n = i32::try_from(n_threads).unwrap_or(0);
@@ -942,6 +952,8 @@ pub struct LlamaBackend {
     projector_loads: u32,
     /// Threads de la dernière politique appliquée (le projecteur est chargé avec).
     n_threads: u32,
+    /// Palier thermique partagé avec l'application.
+    tier: Option<Arc<AtomicI32>>,
     last: Option<RunMetrics>,
 }
 
@@ -955,6 +967,7 @@ impl LlamaBackend {
             projector: None,
             projector_loads: 0,
             n_threads: 4,
+            tier: None,
             last: None,
         }
     }
@@ -1047,6 +1060,10 @@ fn rate(tokens: u32, ms: f64) -> f64 {
 }
 
 impl Backend for LlamaBackend {
+    fn set_thermal_tier(&mut self, tier: Arc<AtomicI32>) {
+        self.tier = Some(tier);
+    }
+
     fn set_image_tokens(&mut self, tokens: u32) {
         if tokens != self.opts.image_max_tokens {
             self.opts.image_max_tokens = tokens;
@@ -1140,6 +1157,9 @@ impl Backend for LlamaBackend {
             suppress_thinking: self.opts.suppress_thinking,
             render_special: self.opts.render_special,
         };
+        if let (Some(ctx), Some(tier)) = (self.ctx.as_mut(), self.tier.as_ref()) {
+            ctx.set_gears(tier, gears(self.n_threads));
+        }
         let result = match (self.ctx.as_mut(), self.vision.as_ref()) {
             (Some(ctx), Some(vision)) if !req.images.is_empty() => {
                 ctx.generate_with_images(vision, &params, &req.images, cancel, on_piece)

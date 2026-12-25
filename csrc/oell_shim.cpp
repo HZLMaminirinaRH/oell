@@ -40,6 +40,11 @@ struct oell_ctx {
     bool kv_media = false;  // la KV vient d'un tour avec image : `cached` ne la décrit pas
     ggml_threadpool* pool = nullptr;  // pool à attente réglée ; nul = pool implicite de ggml
     int32_t pool_threads = 0;
+    const int32_t* tier = nullptr;  // palier thermique écrit par l'application
+    int32_t gear_threads[4] = {0, 0, 0, 0};
+    int32_t gear_polls[4] = {0, 0, 0, 0};
+    int32_t gear = 0;        // palier appliqué
+    int32_t pool_poll = -1;  // attente du pool attaché
 };
 
 struct oell_vision {
@@ -157,6 +162,26 @@ namespace {
 // `penalty_seed` : fin du prompt, que la pénalité de répétition doit voir. `track_cached` : suivre
 // les jetons décodés dans `c->cached` (texte seul) ; pour un tour avec image, la KV n'est pas décrite
 // par `cached` et `kv_media` force une remise à zéro au tour suivant.
+// Applique le palier demandé entre deux calculs. Au palier 0 jamais quitté, rien n'est touché.
+void apply_gear(oell_ctx* c) {
+    if (c->tier == nullptr) {
+        return;
+    }
+    int32_t t = __atomic_load_n(c->tier, __ATOMIC_RELAXED);
+    t = t < 0 ? 0 : (t > 3 ? 3 : t);
+    if (t == c->gear) {
+        return;
+    }
+    if (c->pool == nullptr || c->pool_poll != c->gear_polls[t]) {
+        if (oell_ctx_set_poll(c, c->gear_polls[t], c->gear_threads[0], nullptr, 0) != 0) {
+            return;  // on garde le réglage en cours
+        }
+    }
+    if (oell_ctx_set_threads(c, c->gear_threads[t]) == 0) {
+        c->gear = t;
+    }
+}
+
 int run_generation(oell_ctx* c, const llama_vocab* v, const oell_sampling* s,
                    const std::vector<llama_token>& penalty_seed, int32_t n_kv, int32_t max_new,
                    oell_piece_fn on_piece, void* piece_user, oell_cancel_fn cancelled,
@@ -238,6 +263,7 @@ int run_generation(oell_ctx* c, const llama_vocab* v, const oell_sampling* s,
             break;
         }
         llama_token next = tok;
+        apply_gear(c);
         const int32_t r = llama_decode(c->ctx, llama_batch_get_one(&next, 1));
         if (r == 2) {
             reset_kv(c);
@@ -559,6 +585,7 @@ int oell_ctx_set_poll(oell_ctx* c, int32_t poll, int32_t n_threads, char* err, s
         }
         c->pool = pool;
         c->pool_threads = n_threads;
+        c->pool_poll = poll;
         return 0;
     } catch (const std::exception& e) {
         set_err(err, err_len, e.what());
@@ -566,6 +593,21 @@ int oell_ctx_set_poll(oell_ctx* c, int32_t poll, int32_t n_threads, char* err, s
         set_err(err, err_len, "exception C++ inconnue");
     }
     return -1;
+}
+
+void oell_ctx_set_gears(oell_ctx* c, const int32_t* tier, const int32_t* threads, const int32_t* polls) {
+    if (c == nullptr) {
+        return;
+    }
+    if (tier == nullptr || threads == nullptr || polls == nullptr) {
+        c->tier = nullptr;
+        return;
+    }
+    for (int i = 0; i < 4; ++i) {
+        c->gear_threads[i] = threads[i];
+        c->gear_polls[i] = polls[i];
+    }
+    c->tier = tier;
 }
 
 void oell_ctx_reset(oell_ctx* c) {
@@ -672,6 +714,7 @@ int oell_generate(oell_ctx* c, const char* prompt, size_t prompt_len, int32_t ma
                 return 0;  // la KV ne contient que des morceaux entièrement décodés : cohérente
             }
             const int32_t m = static_cast<int32_t>(std::min<size_t>(static_cast<size_t>(c->n_batch), tokens.size() - i));
+            apply_gear(c);
             const int32_t r = llama_decode(c->ctx, llama_batch_get_one(tokens.data() + i, m));
             if (r == 2) {  // calcul interrompu : état partiel, on repart de zéro
                 reset_kv(c);

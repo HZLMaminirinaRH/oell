@@ -277,6 +277,7 @@ fn outcome_json(outcome: &ChatOutcome) -> String {
         "pausedSeconds": outcome.paused_seconds,
         "tokPerS": outcome.tok_per_s,
         "loop": outcome.loop_detected,
+        "tier": outcome.thermal_tier,
     })
     .to_string()
 }
@@ -484,6 +485,7 @@ mod tests {
             paused_seconds: 0.5,
             tok_per_s: 1.5,
             loop_detected: false,
+            thermal_tier: 2,
         };
         let v: serde_json::Value = serde_json::from_str(&outcome_json(&outcome)).unwrap();
         assert_eq!(v["text"], "Bonjour");

@@ -191,9 +191,10 @@ private fun StatsLine(stats: GenOutcome, zoom: Float) {
     val duration = if (minutes > 0) "$minutes min $seconds s" else "$seconds s"
     val rate = String.format(Locale.FRANCE, "%.1f", stats.tokPerS)
     val paused = if (stats.pausedSeconds >= 1.0) " · pauses thermiques ${stats.pausedSeconds.toInt()} s" else ""
+    val heat = listOf("", " · tiède", " · chaud", " · très chaud").getOrElse(stats.tier) { "" }
     Column {
         Text(
-            text = "$rate jetons/s · $duration · ${stats.generatedTokens} jetons$paused",
+            text = "$rate jetons/s · $duration · ${stats.generatedTokens} jetons$paused$heat",
             style = OellType.footer.zoomed(zoom),
         )
         if (stats.truncated && !OellRuntime.lastHadPhoto) {

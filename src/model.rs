@@ -46,6 +46,8 @@ pub struct ChatOutcome {
     /// Jetons par seconde sur le temps de travail (pauses exclues).
     pub tok_per_s: f32,
     pub loop_detected: bool,
+    /// Plus haut palier thermique atteint pendant la réponse (0 frais à 3 très chaud).
+    pub thermal_tier: i32,
 }
 
 /// Mémoire ajoutée aux poids du projecteur pour ses activations (estimation prudente).
@@ -201,7 +203,9 @@ impl ModelContext {
                 log::warn!("[oell] contexte {} refusé ({e}) : on reste sur le minimum", planned.policy.n_ctx);
             }
         }
-        Ok(Self { inner: Mutex::new(inner), cancel: AtomicBool::new(false), thermal: ThermalState::default() })
+        let thermal = ThermalState::default();
+        inner.backend.set_thermal_tier(thermal.tier_source());
+        Ok(Self { inner: Mutex::new(inner), cancel: AtomicBool::new(false), thermal })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -329,6 +333,7 @@ impl ModelContext {
         let faults_before = (inner.probe)().major_faults;
         let started = Instant::now();
         let mut guard = RepetitionGuard::new();
+        self.thermal.start_measure();
         let mut pacer = Pacer::new(&self.thermal, &self.cancel);
         let (mut caller_stop, mut thermal_stop) = (false, false);
         let result = inner.backend.generate(&req, &self.cancel, &mut |piece| {
@@ -411,6 +416,7 @@ impl ModelContext {
             paused_seconds: paused,
             tok_per_s,
             loop_detected,
+            thermal_tier: self.thermal.peak(),
         })
     }
 

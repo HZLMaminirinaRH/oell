@@ -58,6 +58,9 @@ pub trait Backend: Send {
         DEFAULT_IMAGE_TOKENS
     }
 
+    /// Palier thermique (0 à 3, voir `thermal`) à consulter pendant la génération. Sans effet par défaut.
+    fn set_thermal_tier(&mut self, _tier: std::sync::Arc<std::sync::atomic::AtomicI32>) {}
+
     /// Détail d'analyse des images suivantes, en jetons. Sans effet par défaut.
     fn set_image_tokens(&mut self, _tokens: u32) {}
 

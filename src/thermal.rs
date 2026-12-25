@@ -4,16 +4,20 @@
 //! - le statut thermique : 0 aucun, 1 léger, 2 modéré, 3 sévère, 4 critique, 5 urgence, 6 extinction ;
 //! - la marge thermique prévisionnelle : 1,0 correspond au seuil de bridage sévère (NaN si le téléphone ne la fournit pas).
 //!
-//! La *pression* en retient le pire : la marge, mais jamais moins que le plancher du statut. Le rythme en découle sans
-//! constante propre à un appareil : sous 0,7 rien ne change ; au-delà, une pause proportionnelle au temps de calcul du
-//! jeton est insérée après chacun (rapport 0 → 1 de 0,7 à 1,0, soit un débit divisé par 2 au seuil sévère ; jusqu'à 3
-//! à 1,5) ; à partir de 1,5 (statut critique), la génération s'arrête.
+//! La *pression* en retient le pire : la marge, mais jamais moins que le plancher du statut. La réponse est graduée,
+//! sur l'échelle d'Android et non sur les degrés d'un appareil :
+//! - d'abord les **paliers** (moins de threads, puis sans attente active), dès 0,7 ;
+//! - ensuite seulement des **pauses**, au-delà du seuil sévère (1,0), jusqu'à 3 fois le temps de calcul à 1,5 ;
+//! - à partir de 1,5 (statut critique), la génération s'arrête.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Pression à partir de laquelle on ralentit.
-pub const PRESSURE_START: f32 = 0.7;
+/// Pression d'entrée des paliers : tiède, chaud (statut modéré), très chaud (statut sévère).
+pub const TIERS: [f32; 3] = [0.7, 0.8, PRESSURE_SEVERE];
+/// Pour redescendre d'un palier, la pression doit repasser sous son seuil moins cette marge (pas de va-et-vient).
+const TIER_MARGIN: f32 = 0.05;
 /// Seuil de bridage sévère annoncé par Android (marge = 1,0).
 pub const PRESSURE_SEVERE: f32 = 1.0;
 /// Pression à partir de laquelle on arrête (statut critique ou pire).
@@ -40,13 +44,42 @@ pub fn pressure(status: i32, headroom: f32) -> f32 {
 
 /// Rapport pause / travail à appliquer après chaque jeton.
 pub fn pause_ratio(pressure: f32) -> f32 {
-    if pressure.is_nan() || pressure <= PRESSURE_START {
+    if pressure.is_nan() || pressure <= PRESSURE_SEVERE {
         0.0
-    } else if pressure <= PRESSURE_SEVERE {
-        (pressure - PRESSURE_START) / (PRESSURE_SEVERE - PRESSURE_START)
     } else {
-        (1.0 + (pressure - PRESSURE_SEVERE) * 4.0).min(MAX_RATIO)
+        ((pressure - PRESSURE_SEVERE) * 6.0).min(MAX_RATIO)
     }
+}
+
+/// Palier (0 frais à 3 très chaud) pour cette pression, sachant le palier en cours.
+pub fn tier(pressure: f32, previous: i32) -> i32 {
+    let above = |margin: f32| TIERS.iter().filter(|&&t| pressure >= t - margin).count() as i32;
+    let entered = above(0.0);
+    if entered >= previous {
+        entered
+    } else {
+        previous.min(above(TIER_MARGIN))
+    }
+}
+
+/// Réglage de calcul d'un palier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gear {
+    pub threads: u32,
+    /// Attente active des threads de ggml (0 = aucune, 50 = défaut).
+    pub poll: u32,
+}
+
+/// Les quatre réglages à partir des `base` threads choisis par la politique ; jamais sous 2 (ou `base` si moindre).
+pub fn gears(base: u32) -> [Gear; 4] {
+    let floor = base.min(2);
+    let less = |n: u32| base.saturating_sub(n).max(floor);
+    [
+        Gear { threads: base, poll: 50 },
+        Gear { threads: less(1), poll: 50 },
+        Gear { threads: less(1), poll: 0 },
+        Gear { threads: less(2), poll: 0 },
+    ]
 }
 
 /// La génération doit-elle s'arrêter ?
@@ -56,16 +89,37 @@ pub fn should_stop(pressure: f32) -> bool {
 
 /// Pression partagée sans verrou entre le fil Kotlin qui la mesure et le fil de génération qui la lit.
 #[derive(Debug, Default)]
-pub struct ThermalState(AtomicU32);
+pub struct ThermalState {
+    pressure: AtomicU32,
+    /// Palier en cours, lu par le moteur entre deux calculs.
+    tier: Arc<AtomicI32>,
+    /// Plus haut palier atteint depuis le dernier [`ThermalState::start_measure`].
+    peak: AtomicI32,
+}
 
 impl ThermalState {
     pub fn set(&self, pressure: f32) {
         let p = if pressure.is_nan() { 0.0 } else { pressure.clamp(0.0, 3.0) };
-        self.0.store(p.to_bits(), Ordering::Relaxed);
+        self.pressure.store(p.to_bits(), Ordering::Relaxed);
+        let next = tier(p, self.tier.load(Ordering::Relaxed));
+        self.tier.store(next, Ordering::Relaxed);
+        self.peak.fetch_max(next, Ordering::Relaxed);
+    }
+
+    pub fn tier_source(&self) -> Arc<AtomicI32> {
+        Arc::clone(&self.tier)
+    }
+
+    pub fn start_measure(&self) {
+        self.peak.store(self.tier.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub fn peak(&self) -> i32 {
+        self.peak.load(Ordering::Relaxed)
     }
 
     pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+        f32::from_bits(self.pressure.load(Ordering::Relaxed))
     }
 }
 
@@ -136,11 +190,9 @@ mod tests {
     #[test]
     fn pause_ratio_is_continuous_and_monotonic() {
         assert_eq!(pause_ratio(0.0), 0.0);
-        assert_eq!(pause_ratio(PRESSURE_START), 0.0);
+        assert_eq!(pause_ratio(PRESSURE_SEVERE), 0.0); // les paliers suffisent jusque-là
         assert_eq!(pause_ratio(f32::NAN), 0.0);
-        assert!((pause_ratio(0.85) - 0.5).abs() < 1e-5);
-        assert!((pause_ratio(PRESSURE_SEVERE) - 1.0).abs() < 1e-6);
-        assert!((pause_ratio(1.25) - 2.0).abs() < 1e-5);
+        assert!((pause_ratio(1.25) - 1.5).abs() < 1e-5);
         assert!((pause_ratio(PRESSURE_STOP) - 3.0).abs() < 1e-5);
         let mut previous = 0.0;
         for i in 0..=300 {
@@ -168,6 +220,35 @@ mod tests {
     }
 
     #[test]
+    fn tiers_follow_android_and_do_not_flap() {
+        let at = |status, headroom| tier(pressure(status, headroom), 0);
+        assert_eq!([at(0, 0.5), at(0, 0.7), at(2, f32::NAN), at(3, f32::NAN)], [0, 1, 2, 3]);
+        assert_eq!(tier(0.68, 1), 1, "sous le seuil mais dans la marge");
+        assert_eq!(tier(0.6, 1), 0);
+        assert_eq!(tier(0.77, 3), 2);
+        assert_eq!(tier(0.2, 3), 0);
+        assert_eq!(tier(1.1, 0), 3);
+    }
+
+    #[test]
+    fn gears_reduce_threads_then_polling() {
+        let g = |n| gears(n).map(|g| (g.threads, g.poll));
+        assert_eq!(g(4), [(4, 50), (3, 50), (3, 0), (2, 0)]);
+        assert_eq!(g(2), [(2, 50), (2, 50), (2, 0), (2, 0)]);
+        assert_eq!(g(1), [(1, 50), (1, 50), (1, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn the_peak_tier_is_remembered_for_one_answer() {
+        let state = ThermalState::default();
+        state.set(0.85);
+        state.set(0.1);
+        assert_eq!((state.tier_source().load(Ordering::Relaxed), state.peak()), (0, 2));
+        state.start_measure();
+        assert_eq!(state.peak(), 0);
+    }
+
+    #[test]
     fn pacer_does_not_pause_when_cool() {
         let state = ThermalState::default();
         let cancel = AtomicBool::new(false);
@@ -181,7 +262,7 @@ mod tests {
     #[test]
     fn pacer_pauses_in_proportion_to_work_time() {
         let state = ThermalState::default();
-        state.set(PRESSURE_SEVERE); // rapport 1,0 : autant de pause que de travail
+        state.set(PRESSURE_SEVERE + 1.0 / 6.0); // rapport 1,0 : autant de pause que de travail
         let cancel = AtomicBool::new(false);
         let mut pacer = Pacer::new(&state, &cancel);
         assert!(pacer.after_token()); // premier jeton : jamais de pause
