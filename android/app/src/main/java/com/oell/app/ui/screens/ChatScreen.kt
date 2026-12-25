@@ -102,6 +102,10 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                     text = if (OellRuntime.speakReplies) "Voix 🔊" else "Voix 🔇",
                     onClick = OellRuntime::toggleSpeech,
                 )
+                GlassButton(
+                    text = if (OellRuntime.bubble) "Bulle ✓" else "Bulle",
+                    onClick = OellRuntime::toggleBubble,
+                )
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom) {

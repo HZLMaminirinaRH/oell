@@ -18,6 +18,7 @@ import android.os.PowerManager
  */
 class KeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private val bubble by lazy { OellBubble(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,11 +35,17 @@ class KeepAliveService : Service() {
                 }
         }
         if (intent?.action == ACTION_STOP) OellRuntime.stop()
-        if (intent?.action == ACTION_STOP || !wanted) close()
+        if (intent?.action == ACTION_STOP || !wanted) close() else refreshBubble()
         return START_NOT_STICKY
     }
 
+    /** La bulle n'est là que si elle est demandée et qu'OELL n'est pas à l'écran. */
+    private fun refreshBubble() {
+        if (bubbleWanted && !appVisible) bubble.show() else bubble.hide()
+    }
+
     override fun onDestroy() {
+        bubble.hide()
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
         if (instance === this) instance = null
@@ -46,6 +53,7 @@ class KeepAliveService : Service() {
     }
 
     private fun close() {
+        bubble.hide()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -90,6 +98,18 @@ class KeepAliveService : Service() {
 
         private var wanted = false
         private var instance: KeepAliveService? = null
+        private var bubbleWanted = false
+        private var appVisible = true
+
+        fun setBubble(wantedByUser: Boolean) {
+            bubbleWanted = wantedByUser
+            instance?.refreshBubble()
+        }
+
+        fun setAppVisible(visible: Boolean) {
+            appVisible = visible
+            if (wanted) instance?.refreshBubble()
+        }
 
         /** À appeler depuis le fil principal, application visible. */
         fun start(context: Context) {

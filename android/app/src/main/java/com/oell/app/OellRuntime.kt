@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ object OellRuntime {
     private const val KEY_PROFILE = "profile"
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val KEY_SPEAK = "speak"
+    private const val KEY_BUBBLE = "bubble"
     private const val KEY_REMEMBER = "remember"
     private const val KEY_SUMMARIZE = "summarize"
     private const val JOURNAL_FILE = "journal.txt"
@@ -103,6 +105,9 @@ object OellRuntime {
     var speakReplies by mutableStateOf(false)
         private set
     private var speaker: Speaker? = null
+    /** Icône flottante par-dessus les autres applications (choix mémorisé). */
+    var bubble by mutableStateOf(false)
+        private set
     /** Résumer les échanges qui sortent de la fenêtre (choix de l'utilisateur, désactivé au départ). */
     var summarizeLong by mutableStateOf(false)
         private set
@@ -147,6 +152,8 @@ object OellRuntime {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
         speakReplies = prefs.getBoolean(KEY_SPEAK, false)
+        bubble = prefs.getBoolean(KEY_BUBBLE, false) && Settings.canDrawOverlays(ctx)
+        KeepAliveService.setBubble(bubble)
         remember = prefs.getBoolean(KEY_REMEMBER, false)
         summarizeLong = prefs.getBoolean(KEY_SUMMARIZE, false)
         archive = runCatching { File(ctx.filesDir, JOURNAL_FILE).readText() }.getOrDefault("")
@@ -251,6 +258,21 @@ object OellRuntime {
                 part.renameTo(File(ctx.filesDir, JOURNAL_FILE))
             }
         }
+    }
+
+    /** Active ou coupe la bulle ; sans l'autorisation d'Android, ouvre d'abord son réglage. */
+    fun toggleBubble() {
+        val ctx = appContext ?: return
+        if (!bubble && !Settings.canDrawOverlays(ctx)) {
+            chatError = "Autorisez « Superposition » pour OELL, revenez, puis touchez de nouveau « Bulle »."
+            val screen = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+            runCatching { ctx.startActivity(screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            return
+        }
+        bubble = !bubble
+        chatError = null
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BUBBLE, bubble).apply()
+        KeepAliveService.setBubble(bubble)
     }
 
     fun toggleSpeech() {

@@ -33,6 +33,16 @@ class MainActivity : ComponentActivity() {
         setContent { OellApp() }
     }
 
+    override fun onStart() {
+        super.onStart()
+        KeepAliveService.setAppVisible(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        KeepAliveService.setAppVisible(false)
+    }
+
     // L'application passe en arrière-plan ou le système manque de mémoire : le projecteur de vision est libéré
     // (il se recharge tout seul au prochain tour avec image).
     @Suppress("DEPRECATION")
