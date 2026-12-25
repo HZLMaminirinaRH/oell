@@ -178,6 +178,18 @@ object OellRuntime {
         profile = clean
     }
 
+    /** Rend le service une fois la réponse écrite **et** lue (deux secondes de silence). */
+    private fun releaseWhenQuiet() {
+        scope.launch {
+            var quiet = 0
+            while (quiet < 2 && !generating) {
+                delay(1000)
+                quiet = if (speaker?.speaking == true) 0 else quiet + 1
+            }
+            if (!generating) KeepAliveService.stop()
+        }
+    }
+
     fun toggleSummary() {
         val ctx = appContext ?: return
         summarizeLong = !summarizeLong
@@ -459,6 +471,7 @@ object OellRuntime {
         lastStats = null
         streamingText = start
         generating = true
+        appContext?.let(KeepAliveService::start)
         // Une reprise se lit à la suite, sans relire ni couper le début.
         val voice = speaker?.begin(start.length, flush = previous == null) ?: 0
         sampleThermal(e)
@@ -516,6 +529,7 @@ object OellRuntime {
             result.getOrNull()?.let { summarizeIfNeeded(e, it) }
             streamingText = ""
             generating = false
+            releaseWhenQuiet()
         }
     }
 

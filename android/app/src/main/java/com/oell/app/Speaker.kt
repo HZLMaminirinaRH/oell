@@ -46,6 +46,10 @@ class Speaker(private val context: Context, private val onProblem: (String) -> U
         if (last) session++
     }
 
+    /** La voix lit encore, ou va lire. */
+    val speaking: Boolean
+        get() = enabled && (pending.isNotEmpty() || tts?.isSpeaking == true)
+
     /** Arrête la voix ; la réponse en cours ne sera plus lue. */
     fun stop() {
         session++
