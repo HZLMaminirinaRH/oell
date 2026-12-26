@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,6 +70,14 @@ fun ModelsScreen(onBack: () -> Unit) {
         PageHeader("Modèles GGUF", "Choisissez vos cerveaux.", onBack)
         Spacer(Modifier.height(20.dp))
 
+        OellRuntime.lastExit?.let { report ->
+            Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+                Text(text = "Dernière fermeture anormale", style = OellType.cardTitle)
+                Spacer(Modifier.height(6.dp))
+                SelectionContainer { Text(text = report, style = OellType.footer) }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
         FolderCard(enabled = copying == null, onPickFolder = { folderPicker.launch(null) })
         Spacer(Modifier.height(14.dp))
         FileCard(

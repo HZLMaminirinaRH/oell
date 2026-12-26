@@ -105,6 +105,9 @@ object OellRuntime {
     var speakReplies by mutableStateOf(false)
         private set
     private var speaker: Speaker? = null
+    /** Compte rendu de la dernière fermeture anormale de l'application. */
+    var lastExit by mutableStateOf<String?>(null)
+        private set
     /** Icône flottante par-dessus les autres applications (choix mémorisé). */
     var bubble by mutableStateOf(false)
         private set
@@ -152,6 +155,8 @@ object OellRuntime {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
         speakReplies = prefs.getBoolean(KEY_SPEAK, false)
+        ExitReport.install(ctx)
+        lastExit = runCatching { ExitReport.read(ctx) }.getOrNull()
         bubble = prefs.getBoolean(KEY_BUBBLE, false) && Settings.canDrawOverlays(ctx)
         KeepAliveService.setBubble(bubble)
         remember = prefs.getBoolean(KEY_REMEMBER, false)
