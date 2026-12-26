@@ -526,7 +526,8 @@ object OellRuntime {
             val shown = StringBuilder(start)
             var lastPost = 0L
             val memory = if (remember) archive else ""
-            val result = e.generateStream(history, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory, summary) { piece ->
+            val sent = history.map(SystemPrompts::inItsLanguage)
+            val result = e.generateStream(sent, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory, summary) { piece ->
                 shown.append(piece)
                 val now = SystemClock.uptimeMillis()
                 if (now - lastPost >= STREAM_PERIOD_MS) {

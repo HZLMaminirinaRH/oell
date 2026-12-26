@@ -15,6 +15,23 @@ object SystemPrompts {
     private const val MALAGASY_RULE =
         " Quand l'utilisateur dit « malgache », il parle de Madagascar (océan Indien), jamais de la Malaisie."
 
+    private const val GREETING_RULE =
+        " À une simple salutation, réponds en une ou deux phrases, sans liste ni rappel de ce que tu sais de l'utilisateur."
+
+    /**
+     * Ajoute « réponds en anglais » à une question posée en anglais : la consigne générale ne suffisait pas quand
+     * le profil est en français. Seule la première ligne compte, pour qu'un code collé ne change pas la langue.
+     * Dépend du seul message : l'historique reste identique d'un tour à l'autre (cache du moteur).
+     */
+    fun inItsLanguage(message: ChatMessage): ChatMessage {
+        val first = message.content.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(200)
+        return if (message.role == Role.USER && SpeechText.isEnglish(first)) {
+            ChatMessage(Role.USER, "${message.content}\n\n(Reply in English.)")
+        } else {
+            message
+        }
+    }
+
     /**
      * Message système pour cette conversation. La précision sur Madagascar n'y figure que si l'utilisateur en parle :
      * un petit modèle (Gemma 3 1B) la prenait pour le sujet demandé et répondait « Bonjour » par un exposé.
@@ -24,7 +41,7 @@ object SystemPrompts {
         val mentioned = (userTexts + profile).any {
             it.contains("malga", ignoreCase = true) || it.contains("madagas", ignoreCase = true)
         }
-        return if (mentioned) full else full.replace(MALAGASY_RULE, "")
+        return (if (mentioned) full else full.replace(MALAGASY_RULE, "")) + GREETING_RULE
     }
 
     /** Longueur maximale du texte épinglé (≈ 150 jetons) : il est renvoyé au modèle à chaque message. */

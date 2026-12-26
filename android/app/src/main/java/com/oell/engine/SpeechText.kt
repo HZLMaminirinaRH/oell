@@ -22,7 +22,8 @@ object SpeechText {
 
     private val ENGLISH = setOf(
         "the", "and", "is", "are", "of", "to", "you", "that", "with", "for", "this", "it", "can", "your", "not",
-        "be", "have", "what", "how", "will", "here", "thank", "hello", "welcome",
+        "be", "have", "what", "how", "will", "here", "thank", "thanks", "hello", "welcome", "why", "where", "when", "who",
+        "does", "do", "please", "my",
     )
     private val FRENCH = setOf(
         "le", "la", "les", "et", "est", "des", "de", "un", "une", "vous", "que", "avec", "pour", "ce", "il", "pas",
