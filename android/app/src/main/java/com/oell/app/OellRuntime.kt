@@ -499,6 +499,7 @@ object OellRuntime {
         streamingText = start
         generating = true
         appContext?.let(KeepAliveService::start)
+        appContext?.let { ExitReport.note(it, generating = true) }
         // Une reprise se lit à la suite, sans relire ni couper le début.
         val voice = speaker?.begin(start.length, flush = previous == null) ?: 0
         sampleThermal(e)
@@ -556,6 +557,7 @@ object OellRuntime {
             result.getOrNull()?.let { summarizeIfNeeded(e, it) }
             streamingText = ""
             generating = false
+            appContext?.let { ExitReport.note(it, generating = false) }
             releaseWhenQuiet()
         }
     }

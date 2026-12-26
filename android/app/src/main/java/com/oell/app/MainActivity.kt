@@ -36,11 +36,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         KeepAliveService.setAppVisible(true)
+        ExitReport.note(this, visible = true)
     }
 
     override fun onStop() {
         super.onStop()
         KeepAliveService.setAppVisible(false)
+        ExitReport.note(this, visible = false)
     }
 
     // L'application passe en arrière-plan ou le système manque de mémoire : le projecteur de vision est libéré
