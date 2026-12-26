@@ -6,6 +6,9 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <!-- allowBackup=false : ni le modèle, ni le projecteur, ni les conversations ne partent dans une sauvegarde. -->
@@ -16,6 +19,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- La bulle OELL par-dessus les autres applications : accord donné à la main dans les réglages. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Dictée par la reconnaissance vocale de l'appareil, à la demande. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="false"

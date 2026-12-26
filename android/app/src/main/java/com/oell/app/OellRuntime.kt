@@ -280,6 +280,11 @@ object OellRuntime {
         KeepAliveService.setBubble(bubble)
     }
 
+    /** Fait taire la lecture, pour que le micro n'entende pas l'application. */
+    fun stopVoice() {
+        speaker?.stop()
+    }
+
     fun toggleSpeech() {
         val ctx = appContext ?: return
         speakReplies = !speakReplies

@@ -1,5 +1,9 @@
 package com.oell.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,16 +27,20 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.oell.app.Dictation
 import com.oell.app.EngineStatus
 import com.oell.app.OellRuntime
 import com.oell.app.ui.components.GlassButton
@@ -60,6 +68,37 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     val messages = OellRuntime.messages
     val generating = OellRuntime.generating
     val zoom = rememberChatZoom()
+    val context = LocalContext.current
+    var listening by remember { mutableStateOf(false) }
+    var spoken by rememberSaveable { mutableStateOf("fr-FR") }
+    var before by remember { mutableStateOf("") }
+    var micProblem by remember { mutableStateOf<String?>(null) }
+    val dictation = remember(context) {
+        if (!Dictation.available(context)) {
+            null
+        } else {
+            Dictation(
+                context,
+                onText = { draft = if (before.isBlank()) it else "${before.trimEnd()} $it" },
+                onEnd = { problem ->
+                    listening = false
+                    micProblem = problem
+                },
+            )
+        }
+    }
+    DisposableEffect(dictation) { onDispose { dictation?.close() } }
+
+    fun listen() {
+        OellRuntime.stopVoice()
+        before = draft
+        micProblem = null
+        listening = true
+        dictation?.start(spoken)
+    }
+    val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) listen() else micProblem = "Sans l'accès au micro, la dictée est impossible."
+    }
 
     // Suit la réponse qui s'écrit : on recale en bas à chaque message et tous les ≈ 120 caractères reçus.
     LaunchedEffect(messages.size, generating, OellRuntime.streamingText.length / 120) {
@@ -107,6 +146,29 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                     onClick = OellRuntime::toggleBubble,
                 )
             }
+            if (dictation != null && !generating) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        text = if (listening) "■ Terminer" else "🎤 Dicter",
+                        onClick = {
+                            val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            when {
+                                listening -> dictation.stop()
+                                granted -> listen()
+                                else -> askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                    )
+                    GlassButton(
+                        text = if (spoken == "fr-FR") "Langue : FR" else "Langue : EN",
+                        onClick = { spoken = if (spoken == "fr-FR") "en-US" else "fr-FR" },
+                        enabled = !listening,
+                    )
+                }
+                micProblem?.let { Text(text = "⚠ $it", style = OellType.cardSubtitle.copy(color = Warning)) }
+            }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(
@@ -136,7 +198,7 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                 } else {
                     GlassButton(
                         text = "Envoyer",
-                        enabled = draft.isNotBlank(),
+                        enabled = draft.isNotBlank() && !listening,
                         onClick = {
                             OellRuntime.send(draft)
                             draft = ""

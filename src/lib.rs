@@ -147,35 +147,51 @@ const MAX_MESSAGES: usize = 256;
 /// Historique et journal des conversations passées (1 000 000 de caractères) compris.
 const MAX_JSON_BYTES: usize = 8 << 20;
 
-/// `[{"role":"system|user|assistant","content":"…"}, …]`
-pub fn parse_messages(json: &str) -> Result<Vec<Message>, OellError> {
-    if json.len() > MAX_JSON_BYTES {
-        return Err(OellError::InvalidArgument("historique trop volumineux (> 8 Mo)".into()));
-    }
-    let wire: Vec<WireMessage> = serde_json::from_str(json)
-        .map_err(|e| OellError::InvalidArgument(format!("JSON des messages invalide : {e}")))?;
-    if wire.is_empty() || wire.len() > MAX_MESSAGES {
-        return Err(OellError::InvalidArgument(format!("1 à {MAX_MESSAGES} messages attendus")));
-    }
-    wire.into_iter()
-        .filter(|w| w.role != MEMORY_ROLE && w.role != SUMMARY_ROLE)
-        .map(|w| {
-            Role::parse(&w.role)
-                .map(|role| Message { role, content: w.content })
-                .ok_or_else(|| OellError::InvalidArgument(format!("rôle inconnu : {}", w.role)))
-        })
-        .collect()
-}
-
 /// Rôle sous lequel Kotlin joint le journal des conversations précédentes (ce n'est pas un tour de parole).
 const MEMORY_ROLE: &str = "memory";
 
 /// Résumé des échanges sortis de la fenêtre, joint de la même façon.
 const SUMMARY_ROLE: &str = "summary";
 
-fn note_of(json: &str, role: &str) -> String {
-    let wire: Vec<WireMessage> = serde_json::from_str(json).unwrap_or_default();
-    wire.into_iter().filter(|w| w.role == role).map(|w| w.content).collect()
+/// Ce que Kotlin envoie : la conversation et ses deux annexes.
+#[derive(Debug, Default)]
+pub struct Request {
+    pub messages: Vec<Message>,
+    pub memory: String,
+    pub summary: String,
+}
+
+/// `[{"role":"system|user|assistant|memory|summary","content":"…"}, …]`, lu **une seule fois** (jusqu'à 8 Mo).
+pub fn parse_request(json: &str) -> Result<Request, OellError> {
+    if json.len() > MAX_JSON_BYTES {
+        return Err(OellError::InvalidArgument("historique trop volumineux (> 8 Mo)".into()));
+    }
+    let wire: Vec<WireMessage> = serde_json::from_str(json)
+        .map_err(|e| OellError::InvalidArgument(format!("JSON des messages invalide : {e}")))?;
+    let count_error = || OellError::InvalidArgument(format!("1 à {MAX_MESSAGES} messages attendus"));
+    if wire.len() > MAX_MESSAGES {
+        return Err(count_error());
+    }
+    let mut request = Request::default();
+    for w in wire {
+        match w.role.as_str() {
+            MEMORY_ROLE => request.memory.push_str(&w.content),
+            SUMMARY_ROLE => request.summary.push_str(&w.content),
+            other => {
+                let role =
+                    Role::parse(other).ok_or_else(|| OellError::InvalidArgument(format!("rôle inconnu : {other}")))?;
+                request.messages.push(Message { role, content: w.content });
+            }
+        }
+    }
+    if request.messages.is_empty() {
+        return Err(count_error());
+    }
+    Ok(request)
+}
+
+pub fn parse_messages(json: &str) -> Result<Vec<Message>, OellError> {
+    parse_request(json).map(|r| r.messages)
 }
 
 /// Copie l'image reçue de Kotlin ; la taille est vérifiée AVANT la copie (pas d'allocation démesurée).
@@ -312,9 +328,7 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeGenerateChatStream(
     guarded(&mut env, ptr::null_mut(), |env| {
         let ctx = lookup(handle)?;
         let json = read_jstring(env, &messages_json)?;
-        let messages = parse_messages(&json)?;
-        let memory = note_of(&json, MEMORY_ROLE);
-        let summary = note_of(&json, SUMMARY_ROLE);
+        let Request { messages, memory, summary } = parse_request(&json)?;
         let images = if image_bytes.is_null() {
             Vec::new()
         } else {
@@ -490,7 +504,7 @@ mod tests {
         assert_eq!(ok.len(), 3);
         assert_eq!(ok[2].role, Role::Assistant);
         let with = r#"[{"role":"user","content":"u"},{"role":"memory","content":"m"}]"#;
-        assert_eq!((parse_messages(with).unwrap().len(), note_of(with, MEMORY_ROLE)), (1, "m".to_string()));
+        assert_eq!((parse_messages(with).unwrap().len(), parse_request(with).unwrap().memory), (1, "m".to_string()));
         assert!(parse_messages("[]").is_err());
         assert!(parse_messages("pas du json").is_err());
         assert!(parse_messages(r#"[{"role":"root","content":"x"}]"#).is_err());

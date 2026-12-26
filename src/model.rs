@@ -336,7 +336,7 @@ impl ModelContext {
             let backend = &inner.backend;
             let count = |s: &str| backend.count_tokens(s);
             let question = msgs.iter().rev().find(|m| m.role == Role::User).map_or("", |m| m.content.as_str());
-            let block = remember(&neutralize(memory), question, text_budget / 6, &count);
+            let block = neutralize(&remember(memory, question, text_budget / 6, &count)).to_string();
             let fixed: u32 = msgs.iter().filter(|m| m.role == Role::System).map(|m| count(&m.content)).sum();
             let cost = count(&block);
             if cost.saturating_add(fixed).saturating_add(count(question) + 64) <= text_budget {

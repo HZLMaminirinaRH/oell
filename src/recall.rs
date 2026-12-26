@@ -10,6 +10,8 @@ use crate::template::{Message, Role};
 /// À partir de cette taille (octets), un message de l'utilisateur est tenu pour un document (code, texte collé).
 const DOCUMENT_BYTES: usize = 1000;
 const PASSAGE_BYTES: usize = 600;
+/// En deçà de cette place libre, plus aucun passage n'est essayé.
+const MIN_PASSAGE_TOKENS: u32 = 24;
 /// Fin de la réponse précédente toujours gardée à côté d'un document rappelé : c'est à elle que répond un « Oui ».
 const LAST_ANSWER_MIN: u32 = 200;
 
@@ -89,6 +91,10 @@ fn select(all: &[String], query: &str, always: Option<usize>, room: u32, count: 
         .into_iter()
         .chain(order)
         .filter(|&i| {
+            // Plein : inutile de faire compter les candidats suivants par le tokeniseur du modèle.
+            if used.saturating_add(MIN_PASSAGE_TOKENS) > room {
+                return false;
+            }
             let next = used.saturating_add(count(&all[i]));
             let fits = next <= room;
             if fits {
@@ -178,8 +184,13 @@ pub const ENTRY_SEPARATOR: char = '\u{1e}';
 /// correspond nettement : il faut deux mots communs, ou un nombre, pour qu'un « Bonjour » ne rappelle rien.
 pub fn remember(archive: &str, question: &str, room: u32, count: &dyn Fn(&str) -> u32) -> String {
     let terms: HashSet<String> = words(question).into_iter().collect();
+    // Tri grossier d'abord : découper et compter les mots d'un million de caractères à chaque question serait lent.
     let close: Vec<String> = archive
         .split(ENTRY_SEPARATOR)
+        .filter(|entry| {
+            let lower = entry.to_lowercase();
+            terms.iter().any(|t| lower.contains(t.as_str()))
+        })
         .flat_map(passages)
         .filter(|p| {
             let shared: HashSet<String> = words(p).into_iter().filter(|w| terms.contains(w)).collect();
