@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.oell.app.OellRuntime
 import com.oell.app.ui.components.GlassButton
 
 private tailrec fun Context.activity(): Activity? = when (this) {
@@ -30,6 +31,7 @@ private tailrec fun Context.activity(): Activity? = when (this) {
 internal fun DocumentScanButton(enabled: Boolean, onImage: (Uri) -> Unit, onProblem: (String) -> Unit) {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        OellRuntime.restoreAfterCamera()
         if (result.resultCode == Activity.RESULT_OK) {
             val page = GmsDocumentScanningResult.fromActivityResultIntent(result.data)?.pages?.firstOrNull()
             if (page != null) onImage(page.imageUri) else onProblem("Le scanner n'a rendu aucune page.")
@@ -49,9 +51,13 @@ internal fun DocumentScanButton(enabled: Boolean, onImage: (Uri) -> Unit, onProb
                     .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
                     .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
                     .build()
+                OellRuntime.freeMemoryForCamera()
                 GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
                     .addOnSuccessListener { sender -> launcher.launch(IntentSenderRequest.Builder(sender).build()) }
-                    .addOnFailureListener { onProblem(unavailable) }
+                    .addOnFailureListener {
+                        OellRuntime.restoreAfterCamera()
+                        onProblem(unavailable)
+                    }
             }
         },
         modifier = Modifier.fillMaxWidth(),

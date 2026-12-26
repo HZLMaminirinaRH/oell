@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -21,9 +23,16 @@ class Dictation(
     private val onEnd: (problem: String?) -> Unit,
 ) {
     private var recognizer: SpeechRecognizer? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var retried = false
 
     /** [language] : « fr-FR » ou « en-US ». */
     fun start(language: String) {
+        retried = false
+        listen(language)
+    }
+
+    private fun listen(language: String) {
         close()
         val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -40,7 +49,13 @@ class Dictation(
                 }
 
                 override fun onError(error: Int) {
-                    onEnd(problem(error, engine, request))
+                    // Le service vocal se déconnecte parfois au démarrage : un second essai suffit souvent.
+                    if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED && !retried) {
+                        retried = true
+                        main.postDelayed({ listen(language) }, RETRY_MS)
+                    } else {
+                        onEnd(problem(error, engine, request))
+                    }
                 }
 
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -61,6 +76,7 @@ class Dictation(
     }
 
     fun close() {
+        main.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
     }
@@ -81,10 +97,13 @@ class Dictation(
             } else {
                 "Installez cette langue hors ligne dans les réglages de saisie vocale."
             }
+        SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+            "Le service vocal d'Android s'est interrompu, peut-être faute de mémoire : réessayez."
         else -> "La dictée s'est arrêtée (code $error)."
     }
 
     companion object {
+        private const val RETRY_MS = 700L
         fun available(context: Context): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     }

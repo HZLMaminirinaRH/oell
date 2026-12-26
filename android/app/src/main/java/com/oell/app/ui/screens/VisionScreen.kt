@@ -125,6 +125,7 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
     }
 
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        OellRuntime.restoreAfterCamera()
         val uri = photoUri
         if (saved && uri != null) start(uri)
     }
@@ -159,8 +160,10 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                             val uri = newPhotoUri(context)
                             photoUri = uri
                             try {
+                                OellRuntime.freeMemoryForCamera()
                                 takePicture.launch(uri)
                             } catch (e: ActivityNotFoundException) {
+                                OellRuntime.restoreAfterCamera()
                                 error = "Aucune application photo n'est disponible."
                             }
                         },
@@ -197,7 +200,9 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = if (OellRuntime.visionReady) {
+                        text = if (OellRuntime.status == EngineStatus.LOADING) {
+                            "Rechargement du moteur : les boutons reviennent dans un instant."
+                        } else if (OellRuntime.visionReady) {
                             "Peut prendre plus d'une minute. La photo n'est pas gardée pour les questions suivantes."
                         } else {
                             "Chargez un modèle et son projecteur mmproj dans Modèles."

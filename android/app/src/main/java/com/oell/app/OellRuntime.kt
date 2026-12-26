@@ -105,6 +105,7 @@ object OellRuntime {
     var speakReplies by mutableStateOf(false)
         private set
     private var speaker: Speaker? = null
+    private var reloadAfterCamera = false
     /** Compte rendu de la dernière fermeture anormale de l'application. */
     var lastExit by mutableStateOf<String?>(null)
         private set
@@ -443,6 +444,24 @@ object OellRuntime {
     private fun fail(t: Throwable?) {
         status = EngineStatus.FAILED
         statusDetail = t?.message ?: t?.javaClass?.simpleName ?: "erreur inconnue"
+    }
+
+    /**
+     * L'appareil photo a besoin de mémoire : avec le modèle chargé, Android fermait OELL pendant la prise de vue.
+     * Le moteur est mis de côté, puis rechargé au retour par [restoreAfterCamera].
+     */
+    fun freeMemoryForCamera() {
+        if (status == EngineStatus.READY && !generating) {
+            reloadAfterCamera = true
+            unloadEngine()
+        }
+    }
+
+    fun restoreAfterCamera() {
+        if (reloadAfterCamera) {
+            reloadAfterCamera = false
+            loadEngine()
+        }
     }
 
     private fun unloadEngine() {
