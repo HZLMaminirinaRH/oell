@@ -38,8 +38,16 @@ struct oell_ctx {
     oell_cancel_fn cancel_fn = nullptr;       // lu par le callback d'abandon de ggml
     void* cancel_user = nullptr;
     bool kv_media = false;  // la KV vient d'un tour avec image : `cached` ne la décrit pas
-    ggml_threadpool* pool = nullptr;  // pool à attente réglée ; nul = pool implicite de ggml
+    ggml_threadpool* pool = nullptr;  // pool à attente réglée en service ; nul = pool implicite de ggml
     int32_t pool_threads = 0;
+    // Tous les pools créés, gardés jusqu'à la fin du contexte : ggml retient l'ancien et le met en pause au
+    // calcul suivant, le libérer plus tôt faisait verrouiller un mutex détruit (SIGABRT sur Android).
+    struct pooled {
+        ggml_threadpool* pool;
+        int32_t poll;
+        int32_t threads;
+    };
+    std::vector<pooled> pools;
     const int32_t* tier = nullptr;  // palier thermique écrit par l'application
     int32_t gear_threads[4] = {0, 0, 0, 0};
     int32_t gear_polls[4] = {0, 0, 0, 0};
@@ -547,8 +555,8 @@ void oell_ctx_free(oell_ctx* c) {
         if (c->ctx != nullptr) {
             llama_free(c->ctx);
         }
-        if (c->pool != nullptr) {  // après le contexte, qui s'en sert
-            ggml_threadpool_free(c->pool);
+        for (const auto& p : c->pools) {  // après le contexte, qui s'en sert
+            ggml_threadpool_free(p.pool);
         }
     } catch (...) {
     }
@@ -571,20 +579,29 @@ int oell_ctx_set_poll(oell_ctx* c, int32_t poll, int32_t n_threads, char* err, s
         return -1;
     }
     try {
-        ggml_threadpool_params p = ggml_threadpool_params_default(n_threads);
-        p.poll = static_cast<uint32_t>(poll);
-        ggml_threadpool* pool = ggml_threadpool_new(&p);
+        ggml_threadpool* pool = nullptr;
+        int32_t size = n_threads;
+        for (const auto& known : c->pools) {
+            if (known.poll == poll && known.threads >= n_threads) {
+                pool = known.pool;
+                size = known.threads;
+            }
+        }
         if (pool == nullptr) {
-            set_err(err, err_len, "création du pool de threads impossible");
-            return -1;
+            ggml_threadpool_params p = ggml_threadpool_params_default(n_threads);
+            p.poll = static_cast<uint32_t>(poll);
+            c->pools.reserve(c->pools.size() + 1);  // l'ajout ne doit plus pouvoir échouer
+            pool = ggml_threadpool_new(&p);
+            if (pool == nullptr) {
+                set_err(err, err_len, "création du pool de threads impossible");
+                return -1;
+            }
+            c->pools.push_back({pool, poll, n_threads});
         }
         llama_set_n_threads(c->ctx, n_threads, n_threads);
         llama_attach_threadpool(c->ctx, pool, pool);
-        if (c->pool != nullptr) {
-            ggml_threadpool_free(c->pool);
-        }
         c->pool = pool;
-        c->pool_threads = n_threads;
+        c->pool_threads = size;
         c->pool_poll = poll;
         return 0;
     } catch (const std::exception& e) {
