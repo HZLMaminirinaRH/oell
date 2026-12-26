@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Android 11 et plus : sans cette déclaration, la synthèse vocale installée reste invisible à l'application. -->
     <queries>
@@ -22,6 +23,9 @@
 
     <!-- Dictée par la reconnaissance vocale de l'appareil, à la demande. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- OELL reste hors ligne : une bibliothèque ne doit pas lui ajouter l'accès à Internet. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
 
     <application
         android:allowBackup="false"

@@ -152,6 +152,7 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                 )
                 Spacer(Modifier.height(12.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DocumentScanButton(enabled = !busy, onImage = ::start, onProblem = { error = it })
                     GlassButton(
                         text = "Prendre une photo",
                         onClick = {

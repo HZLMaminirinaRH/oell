@@ -56,6 +56,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")   // cadrage automatique
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")   // OCR : Tesseract 5.5.1, Apache 2.0
 
     testImplementation("junit:junit:4.13.2")
