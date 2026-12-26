@@ -144,12 +144,13 @@ struct WireMessage {
 }
 
 const MAX_MESSAGES: usize = 256;
-const MAX_JSON_BYTES: usize = 1 << 20;
+/// Historique et journal des conversations passées (1 000 000 de caractères) compris.
+const MAX_JSON_BYTES: usize = 8 << 20;
 
 /// `[{"role":"system|user|assistant","content":"…"}, …]`
 pub fn parse_messages(json: &str) -> Result<Vec<Message>, OellError> {
     if json.len() > MAX_JSON_BYTES {
-        return Err(OellError::InvalidArgument("historique trop volumineux (> 1 Mo)".into()));
+        return Err(OellError::InvalidArgument("historique trop volumineux (> 8 Mo)".into()));
     }
     let wire: Vec<WireMessage> = serde_json::from_str(json)
         .map_err(|e| OellError::InvalidArgument(format!("JSON des messages invalide : {e}")))?;

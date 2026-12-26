@@ -146,7 +146,7 @@ fun MemoryScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = (if (OellRuntime.remember) "État : activés" else "État : désactivés, rien n'est gardé") +
-                        " · ≈ ${(OellRuntime.journalSize + 999) / 1000} Ko (200 000 caractères au plus)",
+                        " · ≈ ${(OellRuntime.journalSize + 999) / 1000} Ko (1 000 000 de caractères au plus)",
                     style = OellType.footer,
                 )
                 Spacer(Modifier.height(12.dp))

@@ -6,7 +6,7 @@ object ConversationJournal {
     private const val SEPARATOR = "\u001E"
     private const val MAX_QUESTION = 1500
     private const val MAX_ANSWER = 2500
-    const val MAX_CHARS = 200_000
+    const val MAX_CHARS = 1_000_000
 
     /** [archive] suivie des échanges [turns] (question, réponse) ; les plus anciens partent au-delà de [limit]. */
     fun build(archive: String, turns: List<Pair<String, String>>, limit: Int = MAX_CHARS): String {
