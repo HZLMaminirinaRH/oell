@@ -33,6 +33,8 @@ data class GenOutcome(
     val loop: Boolean,
     /** Plus haut palier thermique atteint : 0 frais, 1 tiède, 2 chaud, 3 très chaud. */
     val tier: Int = 0,
+    /** Attente avant le premier mot, en secondes. */
+    val firstTokenSeconds: Double = 0.0,
     /** Messages les plus anciens qui ne tiennent plus dans la fenêtre de contexte. */
     val forgotten: Int = 0,
 ) {
@@ -174,6 +176,7 @@ class GGUFEngine(context: Context) : AutoCloseable {
                 tokPerS = it.optDouble("tokPerS", 0.0),
                 loop = it.optBoolean("loop"),
                 tier = it.optInt("tier"),
+                firstTokenSeconds = it.optDouble("first", 0.0),
                 forgotten = it.optInt("forgotten"),
             )
         }

@@ -13,7 +13,9 @@ import android.annotation.TargetApi
 
 /**
  * Dictée par la reconnaissance vocale **de l'appareil** (Android 12 et plus) : la voix ne quitte pas le téléphone.
- * Le texte est rendu au fur et à mesure ; rien n'est envoyé sans que l'utilisateur ait pu le relire.
+ * Le texte est rendu au fur et à mesure ; rien n'est envoyé sans que l'utilisateur ait pu le relire. Android coupe
+ * à la première pause : l'écoute est alors relancée et le texte s'ajoute, jusqu'à « Terminer » ou un long silence,
+ * pour laisser le temps de chercher ses mots.
  * À utiliser depuis le fil principal, puis [close].
  */
 @TargetApi(Build.VERSION_CODES.S)
@@ -25,36 +27,56 @@ class Dictation(
     private var recognizer: SpeechRecognizer? = null
     private val main = Handler(Looper.getMainLooper())
     private var retried = false
+    private var active = false
+    private var listening = false
+    private var committed = ""
+    private var silences = 0
 
     /** [language] : « fr-FR » ou « en-US ». */
     fun start(language: String) {
         retried = false
+        active = true
+        committed = ""
+        silences = 0
         listen(language)
     }
 
     private fun listen(language: String) {
-        close()
+        release()
         val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // Certains services l'ignorent : la relance ci-dessous reste la garantie.
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SILENCE_MS)
         val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         engine.setRecognitionListener(
             object : RecognitionListener {
-                override fun onPartialResults(partialResults: Bundle?) = heard(partialResults)
+                override fun onPartialResults(partialResults: Bundle?) {
+                    heard(partialResults)
+                }
 
                 override fun onResults(results: Bundle?) {
-                    heard(results)
-                    onEnd(null)
+                    listening = false
+                    val said = heard(results)
+                    if (said != null) committed = said
+                    silences = if (said != null) 0 else silences + 1
+                    resumeOrFinish(language, problem = null)
                 }
 
                 override fun onError(error: Int) {
-                    // Le service vocal se déconnecte parfois au démarrage : un second essai suffit souvent.
-                    if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED && !retried) {
-                        retried = true
-                        main.postDelayed({ listen(language) }, RETRY_MS)
-                    } else {
-                        onEnd(problem(error, engine, request))
+                    listening = false
+                    when {
+                        error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            silences++
+                            resumeOrFinish(language, problem(error, engine, request).takeIf { committed.isEmpty() })
+                        }
+                        // Le service vocal se déconnecte parfois au démarrage : un second essai suffit souvent.
+                        error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED && !retried -> {
+                            retried = true
+                            main.postDelayed({ listen(language) }, RETRY_MS)
+                        }
+                        else -> finish(problem(error, engine, request))
                     }
                 }
 
@@ -67,23 +89,53 @@ class Dictation(
             },
         )
         recognizer = engine
+        listening = true
         engine.startListening(request)
     }
 
-    /** Fin de la prise de parole : le résultat final arrive ensuite. */
+    private fun resumeOrFinish(language: String, problem: String?) {
+        if (active && silences < MAX_SILENCES) {
+            main.post { listen(language) }
+        } else {
+            finish(problem)
+        }
+    }
+
+    private fun finish(problem: String?) {
+        active = false
+        onEnd(problem)
+    }
+
+    /** « Terminer » : le dernier résultat arrive ensuite, ou tout de suite si rien n'est en écoute. */
     fun stop() {
-        recognizer?.stopListening()
+        active = false
+        if (listening) {
+            recognizer?.stopListening()
+        } else {
+            release()
+            onEnd(null)
+        }
     }
 
     fun close() {
+        active = false
+        release()
+    }
+
+    private fun release() {
+        listening = false
         main.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
     }
 
-    private fun heard(results: Bundle?) {
+    /** Rend tout le texte dicté jusqu'ici, ou `null` si ce résultat n'apporte rien. */
+    private fun heard(results: Bundle?): String? {
         val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-        if (!best.isNullOrBlank()) onText(best)
+        if (best.isNullOrBlank()) return null
+        val all = if (committed.isEmpty()) best else "$committed $best"
+        onText(all)
+        return all
     }
 
     private fun problem(error: Int, engine: SpeechRecognizer, request: Intent): String = when (error) {
@@ -104,6 +156,10 @@ class Dictation(
 
     companion object {
         private const val RETRY_MS = 700L
+        private const val SILENCE_MS = 5000L
+
+        /** Écoutes d'affilée sans un mot avant d'abandonner. */
+        private const val MAX_SILENCES = 4
         fun available(context: Context): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     }

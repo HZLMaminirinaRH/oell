@@ -98,6 +98,9 @@ object OellRuntime {
     var lastStats by mutableStateOf<GenOutcome?>(null)
         private set
     /** L'appareil chauffe : le débit est volontairement réduit. */
+    /** Dernière marge thermique lue (1 = seuil sévère d'Android ; NaN si le téléphone ne la donne pas). */
+    var headroomSeen by mutableStateOf(Float.NaN)
+        private set
     var thermalHot by mutableStateOf(false)
         private set
     val messages = mutableStateListOf<ChatMessage>()
@@ -212,7 +215,7 @@ object OellRuntime {
     private fun isCool(): Boolean {
         val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
         val headroom = pm.getThermalHeadroom(THERMAL_FORECAST_S)
-        return pm.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE && !(headroom >= 0.7f)
+        return pm.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE && !(headroom >= 0.85f)
     }
 
     /** Condense les messages sortis de la fenêtre. « Arrêter » l'interrompt ; l'ancien résumé est alors gardé. */
@@ -499,7 +502,7 @@ object OellRuntime {
             if (heat >= PowerManager.THERMAL_STATUS_SEVERE || headroom >= 1f) {
                 return "Le téléphone est trop chaud pour analyser une photo : laissez-le refroidir."
             }
-            hot = heat >= PowerManager.THERMAL_STATUS_MODERATE || headroom >= 0.7f
+            hot = heat >= PowerManager.THERMAL_STATUS_MODERATE || headroom >= 0.95f
         }
         messages.add(ChatMessage(Role.USER, label))
         generate(e, previous = null, photo = Photo(jpeg, prompt, if (fast || hot) 140 else 280))
@@ -594,7 +597,9 @@ object OellRuntime {
             val status = pm.currentThermalStatus
             val headroom = pm.getThermalHeadroom(THERMAL_FORECAST_S) // NaN si le téléphone ne la fournit pas
             e.setThermal(status, headroom)
-            thermalHot = status >= PowerManager.THERMAL_STATUS_MODERATE || (!headroom.isNaN() && headroom >= 0.7f)
+            headroomSeen = headroom
+            // L'avertissement n'apparaît que quand le débit baisse vraiment (palier « chaud » et au-delà).
+            thermalHot = status >= PowerManager.THERMAL_STATUS_SEVERE || headroom >= 0.95f
         }
     }
 

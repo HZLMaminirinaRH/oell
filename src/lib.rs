@@ -308,6 +308,7 @@ fn outcome_json(outcome: &ChatOutcome) -> String {
         "tokPerS": outcome.tok_per_s,
         "loop": outcome.loop_detected,
         "tier": outcome.thermal_tier,
+        "first": outcome.first_token_seconds,
         "forgotten": outcome.forgotten,
     })
     .to_string()
@@ -525,6 +526,7 @@ mod tests {
             tok_per_s: 1.5,
             loop_detected: false,
             thermal_tier: 2,
+            first_token_seconds: 0.5,
             forgotten: 0,
         };
         let v: serde_json::Value = serde_json::from_str(&outcome_json(&outcome)).unwrap();

@@ -6,7 +6,7 @@
 //!
 //! La *pression* en retient le pire : la marge, mais jamais moins que le plancher du statut. La réponse est graduée,
 //! sur l'échelle d'Android et non sur les degrés d'un appareil :
-//! - d'abord les **paliers** (moins de threads, puis sans attente active), dès 0,7 ;
+//! - d'abord les **paliers** (moins de threads, puis sans attente active), dès 0,8 ;
 //! - ensuite seulement des **pauses**, au-delà du seuil sévère (1,0), jusqu'à 3 fois le temps de calcul à 1,5 ;
 //! - à partir de 1,5 (statut critique), la génération s'arrête.
 
@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Pression d'entrée des paliers : tiède, chaud (statut modéré), très chaud (statut sévère).
-pub const TIERS: [f32; 3] = [0.7, 0.8, PRESSURE_SEVERE];
+/// Pression d'entrée des paliers : tiède (statut modéré, sans perte de débit mesurée), chaud (près du seuil sévère,
+/// la seule étape qui coupe l'attente active et coûte du débit), très chaud (statut sévère).
+pub const TIERS: [f32; 3] = [0.8, 0.95, PRESSURE_SEVERE];
 /// Pour redescendre d'un palier, la pression doit repasser sous son seuil moins cette marge (pas de va-et-vient).
 const TIER_MARGIN: f32 = 0.05;
 /// Seuil de bridage sévère annoncé par Android (marge = 1,0).
@@ -222,10 +223,10 @@ mod tests {
     #[test]
     fn tiers_follow_android_and_do_not_flap() {
         let at = |status, headroom| tier(pressure(status, headroom), 0);
-        assert_eq!([at(0, 0.5), at(0, 0.7), at(2, f32::NAN), at(3, f32::NAN)], [0, 1, 2, 3]);
-        assert_eq!(tier(0.68, 1), 1, "sous le seuil mais dans la marge");
-        assert_eq!(tier(0.6, 1), 0);
-        assert_eq!(tier(0.77, 3), 2);
+        assert_eq!([at(0, 0.75), at(2, f32::NAN), at(0, 0.95), at(3, f32::NAN)], [0, 1, 2, 3]);
+        assert_eq!(tier(0.78, 1), 1, "sous le seuil mais dans la marge");
+        assert_eq!(tier(0.7, 1), 0);
+        assert_eq!(tier(0.92, 3), 2);
         assert_eq!(tier(0.2, 3), 0);
         assert_eq!(tier(1.1, 0), 3);
     }
@@ -243,7 +244,7 @@ mod tests {
         let state = ThermalState::default();
         state.set(0.85);
         state.set(0.1);
-        assert_eq!((state.tier_source().load(Ordering::Relaxed), state.peak()), (0, 2));
+        assert_eq!((state.tier_source().load(Ordering::Relaxed), state.peak()), (0, 1));
         state.start_measure();
         assert_eq!(state.peak(), 0);
     }

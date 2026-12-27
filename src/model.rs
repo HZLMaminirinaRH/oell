@@ -40,6 +40,8 @@ pub struct ChatOutcome {
     pub generated_tokens: u32,
     /// Durée totale, prompt compris, en secondes.
     pub seconds: f32,
+    /// Attente avant le premier mot (lecture du prompt et de l'image), en secondes.
+    pub first_token_seconds: f32,
     /// Pauses insérées par la régulation thermique, en secondes.
     pub paused_seconds: f32,
     /// Jetons par seconde sur le temps de travail (pauses exclues).
@@ -383,7 +385,9 @@ impl ModelContext {
         self.thermal.start_measure();
         let mut pacer = Pacer::new(&self.thermal, &self.cancel);
         let (mut caller_stop, mut thermal_stop) = (false, false);
+        let mut first_token = None;
         let result = inner.backend.generate(&req, &self.cancel, &mut |piece| {
+            first_token.get_or_insert_with(|| started.elapsed().as_secs_f32());
             let looped = guard.push(piece);
             if !on_piece(piece) {
                 caller_stop = true;
@@ -460,6 +464,7 @@ impl ModelContext {
             prompt_tokens: stats.prompt_tokens,
             generated_tokens: stats.generated_tokens,
             seconds: secs,
+            first_token_seconds: first_token.unwrap_or(secs),
             paused_seconds: paused,
             tok_per_s,
             loop_detected,
