@@ -49,9 +49,11 @@ import com.oell.app.ui.theme.OellColors
 import com.oell.app.ui.theme.OellType
 import com.oell.engine.ChatMessage
 import com.oell.engine.GenOutcome
+import com.oell.engine.LiveCommand
 import com.oell.engine.Role
 import com.oell.engine.TextStats
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 private val Warning = Color(0xFFE5A07A)
 
@@ -73,13 +75,21 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     var spoken by rememberSaveable { mutableStateOf("fr-FR") }
     var before by remember { mutableStateOf("") }
     var micProblem by remember { mutableStateOf<String?>(null) }
+    // Mode « live » : le micro s'ouvre de lui-même après chaque réponse lue.
+    var live by rememberSaveable { mutableStateOf(false) }
+    var sendNow by remember { mutableStateOf(false) }
+    var openedFor by remember { mutableStateOf(-1) }
     val dictation = remember(context) {
         if (!Dictation.available(context)) {
             null
         } else {
             Dictation(
                 context,
-                onText = { draft = if (before.isBlank()) it else "${before.trimEnd()} $it" },
+                onText = {
+                    val (said, send) = if (live) LiveCommand.split(it) else it to false
+                    draft = if (before.isBlank()) said else "${before.trimEnd()} $said"
+                    if (send) sendNow = true
+                },
                 onEnd = { problem ->
                     listening = false
                     micProblem = problem
@@ -98,6 +108,28 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     }
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) listen() else micProblem = "Sans l'accès au micro, la dictée est impossible."
+    }
+
+    LaunchedEffect(live, generating, listening, messages.size) {
+        val quiet = live && !generating && !listening && draft.isBlank() && micProblem == null
+        // Une seule ouverture par réponse : après un long silence, le micro reste fermé.
+        if (quiet && openedFor != messages.size && messages.lastOrNull()?.role != Role.USER &&
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            delay(800)
+            while (OellRuntime.voiceBusy) delay(500)
+            openedFor = messages.size
+            listen()
+        }
+    }
+    LaunchedEffect(sendNow) {
+        if (sendNow) {
+            dictation?.close()
+            listening = false
+            sendNow = false
+            OellRuntime.send(draft)
+            draft = ""
+        }
     }
 
     // Suit la réponse qui s'écrit : on recale en bas à chaque message et tous les ≈ 120 caractères reçus.
@@ -166,8 +198,37 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                         onClick = { spoken = if (spoken == "fr-FR") "en-US" else "fr-FR" },
                         enabled = !listening,
                     )
+                    GlassButton(
+                        text = if (live) "Live ✓" else "Live",
+                        onClick = {
+                            live = !live
+                            openedFor = -1
+                            micProblem = null
+                            if (live && !OellRuntime.speakReplies) OellRuntime.toggleSpeech()
+                            if (!live && listening) dictation.stop()
+                            if (live && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                    )
+                }
+                if (live) {
+                    Text(text = "Dites « envoie maintenant » ou touchez Envoyer.", style = OellType.footer)
                 }
                 micProblem?.let { Text(text = "⚠ $it", style = OellType.cardSubtitle.copy(color = Warning)) }
+            }
+            if (messages.isNotEmpty() && !generating) {
+                Spacer(Modifier.height(8.dp))
+                GlassButton(
+                    text = "Nouvelle session avec relais",
+                    onClick = {
+                        dictation?.close()
+                        listening = false
+                        draft = OellRuntime.newSession()
+                    },
+                )
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom) {

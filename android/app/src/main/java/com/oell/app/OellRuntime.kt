@@ -18,6 +18,7 @@ import com.oell.engine.ConversationJournal
 import com.oell.engine.FoundModel
 import com.oell.engine.GGUFEngine
 import com.oell.engine.GenOutcome
+import com.oell.engine.Handoff
 import com.oell.engine.ModelFolder
 import com.oell.engine.ModelNames
 import com.oell.engine.Role
@@ -287,6 +288,22 @@ object OellRuntime {
     /** Fait taire la lecture, pour que le micro n'entende pas l'application. */
     fun stopVoice() {
         speaker?.stop()
+    }
+
+    /** La voix lit encore : le mode « live » attend pour ouvrir le micro. */
+    val voiceBusy: Boolean get() = speaker?.speaking == true
+
+    /**
+     * Enregistre la conversation, l'efface et rend le relais à envoyer dans la nouvelle : vide s'il n'y a rien.
+     */
+    fun newSession(): String {
+        if (generating) return ""
+        val relay = Handoff.build(messages.toList(), summary)
+        if (relay.isNotEmpty()) {
+            exportConversation()
+            clearChat()
+        }
+        return relay
     }
 
     fun toggleSpeech() {
