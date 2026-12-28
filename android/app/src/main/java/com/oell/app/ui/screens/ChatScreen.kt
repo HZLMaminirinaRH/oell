@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,10 +23,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +65,12 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 
 private val Warning = Color(0xFFE5A07A)
+private val MenuBackground = Color(0xFF241D10)
+
+@Composable
+private fun MenuEntry(label: String, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(text = label, color = OellColors.TextPrimary) }, onClick = onClick)
+}
 
 /**
  * Conversation avec le moteur local. La réponse s'écrit au fil de la génération ; en dessous, le débit mesuré, et un
@@ -82,6 +94,8 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     var live by rememberSaveable { mutableStateOf(false) }
     var sendNow by remember { mutableStateOf(false) }
     var openedFor by remember { mutableStateOf(-1) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     val dictation = remember(context) {
         if (!Dictation.available(context)) {
             null
@@ -168,22 +182,7 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (messages.isNotEmpty() && !generating) {
-                    GlassButton(text = "Effacer", onClick = OellRuntime::clearChat)
-                    GlassButton(text = "Exporter", onClick = OellRuntime::exportConversation)
-                }
-                GlassButton(
-                    text = if (OellRuntime.speakReplies) "Voix 🔊" else "Voix 🔇",
-                    onClick = OellRuntime::toggleSpeech,
-                )
-                GlassButton(
-                    text = if (OellRuntime.bubble) "Bulle ✓" else "Bulle",
-                    onClick = OellRuntime::toggleBubble,
-                )
-            }
-            if (dictation != null && !generating) {
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (dictation != null && !generating) {
                     GlassButton(
                         text = if (listening) "■ Terminer" else "🎤 Dicter",
                         onClick = {
@@ -196,41 +195,80 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                             }
                         },
                     )
-                    GlassButton(
-                        text = if (spoken == "fr-FR") "Langue : FR" else "Langue : EN",
-                        onClick = { spoken = if (spoken == "fr-FR") "en-US" else "fr-FR" },
-                        enabled = !listening,
-                    )
-                    GlassButton(
-                        text = if (live) "Live ✓" else "Live",
-                        onClick = {
-                            live = !live
-                            openedFor = -1
-                            micProblem = null
-                            if (live && !OellRuntime.speakReplies) OellRuntime.toggleSpeech()
-                            if (!live && listening) dictation.stop()
-                            if (live && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
-                                PackageManager.PERMISSION_GRANTED
-                            ) {
-                                askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                Box {
+                    GlassButton(text = "⋯ Plus", onClick = { menuOpen = true })
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        containerColor = MenuBackground,
+                    ) {
+                        if (dictation != null && !generating) {
+                            MenuEntry(if (live) "Live ✓" else "Live") {
+                                menuOpen = false
+                                live = !live
+                                openedFor = -1
+                                micProblem = null
+                                if (live && !OellRuntime.speakReplies) OellRuntime.toggleSpeech()
+                                if (!live && listening) dictation.stop()
+                                if (live && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                                }
                             }
-                        },
-                    )
+                        }
+                        MenuEntry(if (OellRuntime.speakReplies) "Lire les réponses ✓" else "Lire les réponses") {
+                            menuOpen = false
+                            OellRuntime.toggleSpeech()
+                        }
+                        if (dictation != null && !generating && !listening) {
+                            MenuEntry(if (spoken == "fr-FR") "Langue de dictée : FR" else "Langue de dictée : EN") {
+                                menuOpen = false
+                                spoken = if (spoken == "fr-FR") "en-US" else "fr-FR"
+                            }
+                        }
+                        MenuEntry(if (OellRuntime.bubble) "Bulle ✓" else "Bulle") {
+                            menuOpen = false
+                            OellRuntime.toggleBubble()
+                        }
+                        if (messages.isNotEmpty() && !generating) {
+                            HorizontalDivider()
+                            MenuEntry("Nouvelle session avec relais") {
+                                menuOpen = false
+                                dictation?.close()
+                                listening = false
+                                draft = OellRuntime.newSession()
+                            }
+                            MenuEntry("Exporter") {
+                                menuOpen = false
+                                OellRuntime.exportConversation()
+                            }
+                            MenuEntry("Effacer…") {
+                                menuOpen = false
+                                confirmClear = true
+                            }
+                        }
+                    }
                 }
-                if (live) {
-                    Text(text = "Dites « envoie maintenant » ou touchez Envoyer.", style = OellType.footer)
-                }
-                micProblem?.let { Text(text = "⚠ $it", style = OellType.cardSubtitle.copy(color = Warning)) }
             }
-            if (messages.isNotEmpty() && !generating) {
-                Spacer(Modifier.height(8.dp))
-                GlassButton(
-                    text = "Nouvelle session avec relais",
-                    onClick = {
-                        dictation?.close()
-                        listening = false
-                        draft = OellRuntime.newSession()
+            if (live && dictation != null && !generating) {
+                Text(text = "Live actif : dites « envoie maintenant » ou touchez Envoyer.", style = OellType.footer)
+            }
+            micProblem?.let { Text(text = "⚠ $it", style = OellType.cardSubtitle.copy(color = Warning)) }
+            if (confirmClear) {
+                AlertDialog(
+                    onDismissRequest = { confirmClear = false },
+                    title = { Text("Effacer la conversation ?") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                confirmClear = false
+                                OellRuntime.clearChat()
+                            },
+                        ) { Text("Effacer") }
                     },
+                    dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } },
                 )
             }
             Spacer(Modifier.height(10.dp))
