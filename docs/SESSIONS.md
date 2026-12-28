@@ -115,3 +115,11 @@ Voir le tableau « Résidence du projecteur » du README et `docs/llama-backend.
 ### Ouvert pour la prochaine session
 1. Durcir `scripts/ab_residency.sh` (code retour, binaire à jour) et alterner l'ordre des modes.
 2. Étape 4 : voir les pistes ci-dessus, `docs/android-wip/README.md` et la feuille de route du README.
+
+## Session du 28 décembre 2026
+
+- Préparation du moteur au chargement : 1er mot après 3 s à la première question (constaté sur téléphone).
+- Formules lisibles ; réponse brève aux remerciements ; boutons regroupés sous « ⋯ Plus ».
+- README, licence `GPL-2.0-or-later`, logo et contact.
+- Constaté : fermeture par Android au repos en arrière-plan (mémoire) ; résumé des anciens échanges non enregistré.
+- Entre les sessions 2 et celle-ci : voir `git log` (non détaillé dans ce journal).

@@ -1,14 +1,16 @@
+<p align="center"><img src="docs/logo.png" alt="Logo OELL" width="180"></p>
+
 # oell — moteur d'inférence GGUF multimodal adaptatif (Android)
+
+**Contact :** [hzlmaminirinarh@duck.com](mailto:hzlmaminirinarh@duck.com)
 
 `oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la
 vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne pas** et ne modifie
 **jamais** les poids : ce qui évolue, c'est la configuration d'inférence (contexte, threads,
 échantillonnage, résidence du projecteur) en fonction des ressources mesurées de l'appareil.
 
-> **État au 15/11/2026 (session 2)** — Le cœur Rust et le backend llama.cpp (texte **et** images) sont
-> terminés et validés avec le vrai modèle sur téléphone (Termux), y compris le projecteur chargé à la
-> demande (3b) et le budget mémoire corrigé. Reste : **tout le côté Android** (CI GitHub, compilation
-> croisée, application).
+> **État au 28/12/2026** : l'application Android est construite par la CI GitHub et utilisée sur téléphone avec
+> Gemma 4 E4B.
 
 ## Où en est-on
 
@@ -18,11 +20,27 @@ vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne p
 | 2a | Coquille C++ + llama.cpp épinglé, chargement par fd, tokenisation, diagnostic `probe` | ✅ validé (Gemma 4) |
 | — | Parité du gabarit Gemma 4 avec le vrai Jinja (test sur des rendus de référence) | ✅ |
 | 2b | Génération en flux, annulation, cache de préfixe, mesures, réglages de chargement | ✅ validé |
-| 2c | Backend branché dans `default_backend()`, donc dans le JNI | ✅ (jamais exécuté sous Android) |
+| 2c | Backend branché dans `default_backend()`, donc dans le JNI | ✅ exécuté sous Android |
 | 3 | Vision (libmtmd) avec le projecteur de Gemma 4 | ✅ validé (vrai projecteur) |
 | 3b | Projecteur chargé à la demande puis libéré | ✅ validé sur téléphone (`scripts/ab_residency.sh`, 2 passages) : −952 Mo de mémoire anonyme au repos, rechargement ≈ 1,5 s par image |
 | — | Budget mémoire (poids mappés exclus, libération bornée) et modèle de coût du contexte mesuré | ✅ validé sur téléphone |
-| 4 | Android : CI GitHub, compilation croisée (NDK), projet Gradle/Kotlin, application | ⬜ préparation dans `docs/android-wip/` |
+| 4 | Android : CI GitHub, compilation croisée (NDK), projet Gradle/Kotlin, application | ✅ APK installé sur téléphone |
+
+## Application Android
+
+**Constaté sur téléphone (28/12/2026)** : conversation, reprise du moteur après fermeture, préparation au
+chargement (1er mot après 3 s à la première question), installation des formules lisibles et du menu
+« ⋯ Plus ».
+
+**Également livré** (état de validation non consigné ici) : photo et scan de feuille, mémoire des conversations,
+dictée et mode Live, lecture vocale, bulle, paliers thermiques, schémas de circuits, export.
+
+**Limites connues**
+
+- Le modèle peut se tromper, en mathématiques aussi : vérifier avant de diffuser.
+- Le résumé des anciens échanges n'est pas enregistré : il est perdu après une fermeture.
+- Au repos en arrière-plan, Android peut fermer l'application pour libérer de la mémoire.
+- La lecture vocale ne chante pas.
 
 Détail des décisions, difficultés et pièges : [`docs/SESSIONS.md`](docs/SESSIONS.md). Intégration de
 llama.cpp (version épinglée, options, tests, mesures) : [`docs/llama-backend.md`](docs/llama-backend.md).
@@ -142,11 +160,14 @@ arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et re
   (1024 et 4096). Une autre taille de Gemma demande son propre coût. Le projecteur, lui, pèse ≈ 950 Mo.
 - **Comparaison de sorties** : `chat` n'a pas d'option d'échantillonnage déterministe (`top_k 1`), donc les
   A/B ne peuvent pas comparer les textes ; ils comparent les nombres de jetons du prompt.
-- **Étape 4 (Android)** : CI GitHub avec les outils les plus récents (actions Node 24+, Rust stable récent,
-  JDK compatible AGP), compilation croisée `cargo-ndk` (arm64-v8a, `c++_static`,
-  `-march=armv8.2-a+dotprod+fp16`, alignement 16 Ko), contrôles du `.so`, projet Gradle/Kotlin, sélecteur de
-  fichiers (SAF), **copie du mmproj dans le stockage privé** (libmtmd charge par chemin), conversion
-  WebP → JPEG/PNG, `onTrimMemory` → libérer le projecteur, flux de texte vers l'interface, essais sur
-  appareil. Premières pièces : `docs/android-wip/`.
+- **Prochains travaux** : enregistrer le résumé des anciens échanges ; lecture des sujets de mathématiques en photo.
 - **Plus tard** : persistance de la KV du prompt système, projecteur « vision seule » ou Q8_0 (l'encodeur audio
   est chargé inutilement), threads du prompt et du décodage séparés, audio.
+
+## Licence
+
+Copyright © 2026 HZLMaminirinaRH.
+
+oell est un logiciel libre : GNU GPL **version 2 ou ultérieure** (`GPL-2.0-or-later`), texte dans
+[`LICENSE`](LICENSE), sans aucune garantie. Permission supplémentaire pour le scanner de documents :
+[`NOTICE.md`](NOTICE.md). Les composants tiers et les modèles gardent leurs propres licences.
