@@ -25,7 +25,8 @@ object SystemPrompts {
     private val CIRCUIT_WORDS = listOf("circuit", "schéma", "schema", "rectenna", "recten", "montage électr")
 
     private const val GREETING_RULE =
-        " À une simple salutation, réponds en une ou deux phrases, sans liste ni rappel de ce que tu sais de l'utilisateur."
+        " À une simple salutation, réponds en une ou deux phrases, sans liste ni rappel de ce que tu sais de l'utilisateur." +
+            " À un remerciement ou un au revoir, réponds en une phrase courte, sans annoncer de nouveau sujet."
 
     /**
      * Ajoute « réponds en anglais » à une question posée en anglais : la consigne générale ne suffisait pas quand

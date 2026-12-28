@@ -23,4 +23,10 @@ class PlainMathTest {
         assertEquals(true, sent.content.startsWith(message.content) && sent.content.contains("1,01 GHz"))
         assertEquals("Bonjour", CircuitBlocks.annotate(ChatMessage(Role.USER, "Bonjour")) { listOf("x") }.content)
     }
+
+    @Test
+    fun limitsAreReadable() {
+        assertEquals("lim (x → a) f(x) = L", PlainMath.clean("\$\\lim_{x \\to a} f(x) = L\$"))
+        assertEquals("les ε et δ, puis x → ∞", PlainMath.clean("les \$\\varepsilon\$ et \$\\delta\$, puis \$x \\to \\infty\$"))
+    }
 }

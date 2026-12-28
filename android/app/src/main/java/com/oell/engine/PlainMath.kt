@@ -5,10 +5,15 @@ object PlainMath {
     private val SYMBOLS = listOf(
         "\\Omega" to "Ω", "\\mu" to "µ", "\\pi" to "π", "\\times" to "×", "\\approx" to "≈", "\\cdot" to "·",
         "\\rightarrow" to "→", "\\leq" to "≤", "\\geq" to "≥", "\\lambda" to "λ", "\\eta" to "η", "\\pm" to "±",
+        "\\to" to "→", "\\infty" to "∞", "\\varepsilon" to "ε", "\\epsilon" to "ε", "\\delta" to "δ",
+        "\\Delta" to "Δ", "\\le" to "≤", "\\ge" to "≥", "\\neq" to "≠", "\\in" to "∈", "\\int" to "∫",
+        "\\sum" to "∑", "\\lim" to "lim", "\\ln" to "ln", "\\log" to "log", "\\exp" to "exp",
+        "\\sin" to "sin", "\\cos" to "cos", "\\tan" to "tan", "\\left" to "", "\\right" to "",
     )
-    private val TEXT = Regex("\\\\(?:text|mathrm|mathbf)\\{([^{}]*)\\}")
+    private val TEXT = Regex("\\\\(?:text|mathrm|mathbf|mathbb)\\{([^{}]*)\\}")
     private val FRACTION = Regex("\\\\frac\\{([^{}]*)\\}\\{([^{}]*)\\}")
     private val ROOT = Regex("\\\\sqrt\\{([^{}]*)\\}")
+    private val LIMIT = Regex("\\\\lim_\\{([^{}]*)\\}")
     private val INDEX = Regex("_\\{([^{}]*)\\}")
 
     /** Entre dollars, sans espace au bord : « 5 $ et 10 $ » reste tel quel. */
@@ -23,8 +28,10 @@ object PlainMath {
         out = TEXT.replace(out) { it.groupValues[1] }
         out = ROOT.replace(out) { "√(${it.groupValues[1]})" }
         out = FRACTION.replace(out) { "(${it.groupValues[1]})/(${it.groupValues[2]})" }
+        out = LIMIT.replace(out) { "lim (${it.groupValues[1]})" }
         out = INDEX.replace(out) { "_${it.groupValues[1]}" }
-        for ((latex, symbol) in SYMBOLS) out = out.replace(latex, symbol)
+        // Le nom entier seulement : « \\le » ne doit pas entamer « \\leq », ni « \\in » « \\infty ».
+        for ((latex, symbol) in SYMBOLS) out = out.replace(Regex(Regex.escape(latex) + "(?![A-Za-z])"), symbol)
         return out
     }
 }
