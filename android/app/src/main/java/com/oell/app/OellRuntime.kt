@@ -469,9 +469,19 @@ object OellRuntime {
                 visionReady = vision.isSuccess
                 if (vision.isFailure) detail = "Projecteur de vision non chargé : ${vision.exceptionOrNull()?.message}"
             }
+            // Le chargement a réussi : une fermeture pendant la préparation ne doit pas bloquer le prochain.
+            prefs.edit().putBoolean(KEY_AUTOLOAD, true).apply()
+            // Une réponse d'un seul jeton, jamais affichée : le démarrage à froid est payé avant la première question.
+            statusDetail = "Préparation de la première réponse…"
+            sampleThermal(e)
+            val warmup = listOf(
+                ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, emptyList())),
+                ChatMessage(Role.USER, "Bonjour"),
+            )
+            e.generateStream(warmup, 1) { true }
+            thermalHot = false
             status = EngineStatus.READY
             statusDetail = detail
-            prefs.edit().putBoolean(KEY_AUTOLOAD, true).apply()
         }
     }
 
