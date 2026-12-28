@@ -37,6 +37,20 @@ class StorageManager(context: Context) {
         return appendToDownloads(fileName, "$header\n$conversation\n\n")
     }
 
+    /** Un fichier SVG par schéma, dans Téléchargements/oell. */
+    suspend fun exportSchema(svg: String): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "schema-${System.currentTimeMillis()}.svg")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/svg+xml")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR")
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("création impossible")
+            resolver.openOutputStream(uri)?.use { it.write(svg.toByteArray(Charsets.UTF_8)) } ?: error("écriture impossible")
+            uri
+        }
+    }
+
     suspend fun exportVisionResultLog(imagePrompt: String, analysisResult: String): Result<Uri> =
         appendToDownloads(
             VISION_LOG_FILE,

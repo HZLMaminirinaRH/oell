@@ -648,6 +648,15 @@ object OellRuntime {
     }
 
     /** Écrit la conversation dans Téléchargements/oell (mots et pages A4 dans l'en-tête). */
+    fun saveSchema(svg: String) {
+        val ctx = appContext ?: return
+        scope.launch {
+            StorageManager(ctx).exportSchema(svg)
+                .onSuccess { exportInfo = "Schéma enregistré dans Téléchargements/oell" }
+                .onFailure { exportInfo = "Export impossible : ${it.message}" }
+        }
+    }
+
     fun exportConversation() {
         val ctx = appContext ?: return
         if (messages.isEmpty()) return

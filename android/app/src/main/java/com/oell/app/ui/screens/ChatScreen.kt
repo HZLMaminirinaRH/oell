@@ -43,11 +43,13 @@ import androidx.compose.ui.unit.dp
 import com.oell.app.Dictation
 import com.oell.app.EngineStatus
 import com.oell.app.OellRuntime
+import com.oell.app.ui.components.CircuitView
 import com.oell.app.ui.components.GlassButton
 import com.oell.app.ui.components.glass
 import com.oell.app.ui.theme.OellColors
 import com.oell.app.ui.theme.OellType
 import com.oell.engine.ChatMessage
+import com.oell.engine.CircuitBlocks
 import com.oell.engine.GenOutcome
 import com.oell.engine.LiveCommand
 import com.oell.engine.Role
@@ -354,6 +356,8 @@ private fun Bubble(message: ChatMessage, zoom: Float) {
         }
         Column(modifier = styled.padding(12.dp)) {
             SelectionContainer { Text(text = message.content, style = OellType.body.zoomed(zoom)) }
+            val circuits = remember(message.content) { CircuitBlocks.find(message.content) }
+            for (block in circuits) CircuitView(block)
             if (!isUser) {
                 val words = TextStats.countWords(message.content)
                 Spacer(Modifier.height(6.dp))

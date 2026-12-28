@@ -10,6 +10,7 @@
 
 pub mod adaptive;
 pub mod backend;
+pub mod circuit;
 pub mod device;
 pub mod error;
 pub mod gguf;
@@ -412,6 +413,19 @@ pub extern "system" fn Java_com_oell_engine_GGUFEngine_nativeFreeEngine(_env: JN
 
 /// Corrige l'éclairage et redresse le texte d'une photo en niveaux de gris (`width × height` octets, ligne par ligne).
 /// Le résultat est écrit dans `dst` (même taille) ; renvoie l'inclinaison corrigée, en degrés.
+/// Schéma d'un bloc « circuit » : dessin, contrôles et SVG en JSON (`com.oell.engine.CircuitDraw`).
+#[no_mangle]
+pub extern "system" fn Java_com_oell_engine_CircuitDraw_nativeRender(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jstring {
+    guarded(&mut env, std::ptr::null_mut(), |env| {
+        let text = read_jstring(env, &text)?;
+        to_jstring(env, &circuit::render(&text)?)
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_oell_engine_OcrPrep_nativePrepare(
     mut env: JNIEnv,

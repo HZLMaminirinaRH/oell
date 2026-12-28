@@ -15,6 +15,15 @@ object SystemPrompts {
     private const val MALAGASY_RULE =
         " Quand l'utilisateur dit « malgache », il parle de Madagascar (océan Indien), jamais de la Malaisie."
 
+    private const val CIRCUIT_RULE =
+        "\n\nPour un schéma de circuit, écris la liste des composants dans un bloc ```circuit, une ligne par composant : " +
+            "nom type nœud1 nœud2 valeur. Types : antenne, resistance, condensateur, inductance, diode, source. " +
+            "La masse est le nœud 0 ; pour une diode, nœud1 est l'anode. Exemple :\n```circuit\n" +
+            "ANT1 antenne n1 0\nC1 condensateur n1 n2 10pF\nD1 diode n2 n3 HSMS2850\nR1 resistance n3 0 10k\n```\n" +
+            "Pour corriger un schéma, redonne la liste entière."
+
+    private val CIRCUIT_WORDS = listOf("circuit", "schéma", "schema", "rectenna", "recten", "montage électr")
+
     private const val GREETING_RULE =
         " À une simple salutation, réponds en une ou deux phrases, sans liste ni rappel de ce que tu sais de l'utilisateur."
 
@@ -41,7 +50,9 @@ object SystemPrompts {
         val mentioned = (userTexts + profile).any {
             it.contains("malga", ignoreCase = true) || it.contains("madagas", ignoreCase = true)
         }
-        return (if (mentioned) full else full.replace(MALAGASY_RULE, "")) + GREETING_RULE
+        val drawing = userTexts.any { text -> CIRCUIT_WORDS.any { text.contains(it, ignoreCase = true) } }
+        val rules = (if (mentioned) full else full.replace(MALAGASY_RULE, "")) + GREETING_RULE
+        return if (drawing) rules + CIRCUIT_RULE else rules
     }
 
     /** Longueur maximale du texte épinglé (≈ 150 jetons) : il est renvoyé au modèle à chaque message. */
