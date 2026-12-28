@@ -15,6 +15,28 @@ const MIN_PASSAGE_TOKENS: u32 = 24;
 /// Fin de la réponse précédente toujours gardée à côté d'un document rappelé : c'est à elle que répond un « Oui ».
 const LAST_ANSWER_MIN: u32 = 200;
 
+/// Longs mais courants : à eux seuls, ils ne désignent aucun sujet.
+const COMMON: &[&str] = &[
+    "bonjour",
+    "bonsoir",
+    "comment",
+    "pourquoi",
+    "question",
+    "réponse",
+    "reprenons",
+    "explique",
+    "expliquer",
+    "continue",
+    "continuer",
+    "précédente",
+    "session",
+    "discussion",
+    "aujourd",
+    "quelque",
+    "exemple",
+    "souhaite",
+];
+
 const STOPWORDS: &[&str] = &[
     "les", "des", "une", "que", "qui", "est", "pas", "pour", "dans", "sur", "avec", "par", "plus", "ton", "tes", "mon",
     "mes", "son", "ses", "aux", "ces", "cette", "vous", "nous", "tu", "je", "il", "elle", "and", "the", "moi", "toi",
@@ -185,6 +207,14 @@ pub const ENTRY_SEPARATOR: char = '\u{1e}';
 pub fn remember(archive: &str, question: &str, room: u32, count: &dyn Fn(&str) -> u32) -> String {
     let terms: HashSet<String> = words(question).into_iter().collect();
     // Tri grossier d'abord : découper et compter les mots d'un million de caractères à chaque question serait lent.
+    // Un seul mot suffit quand il est long, inhabituel et peu répandu dans le journal (« rectenna »).
+    let entries: Vec<String> = archive.split(ENTRY_SEPARATOR).map(str::to_lowercase).collect();
+    let rare: HashSet<String> = terms
+        .iter()
+        .filter(|t| t.chars().count() >= 7 && !COMMON.contains(&t.as_str()))
+        .filter(|t| entries.iter().filter(|e| e.contains(t.as_str())).count() * 4 <= entries.len().max(4))
+        .cloned()
+        .collect();
     let close: Vec<String> = archive
         .split(ENTRY_SEPARATOR)
         .filter(|entry| {
@@ -194,7 +224,7 @@ pub fn remember(archive: &str, question: &str, room: u32, count: &dyn Fn(&str) -
         .flat_map(passages)
         .filter(|p| {
             let shared: HashSet<String> = words(p).into_iter().filter(|w| terms.contains(w)).collect();
-            shared.len() >= 2 || shared.iter().any(|w| w.chars().all(|c| c.is_ascii_digit()))
+            shared.len() >= 2 || shared.iter().any(|w| w.chars().all(|c| c.is_ascii_digit()) || rare.contains(w))
         })
         .collect();
     let found = select(&close, question, None, room, count);
@@ -300,6 +330,9 @@ mod tests {
         let found = ask("Rappelle le numéro de mon dossier");
         assert!(found.contains("7429") && !found.contains("photosynthèse"), "{found}");
         assert_eq!(ask("Bonjour"), "");
+        let talk = "Question : ma rectenna\nRéponse : noté.\u{1e}a\u{1e}b\u{1e}c\u{1e}d";
+        let again = remember(talk, "Reprenons le sujet de la rectenna", 500, &approx_tokens);
+        assert!(again.contains("ma rectenna"), "{again}");
         assert_eq!(ask("Parle-moi du droit"), "");
         assert_eq!(remember(archive, "numéro de dossier", 3, &approx_tokens), "");
     }

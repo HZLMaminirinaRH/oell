@@ -14,7 +14,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.oell.engine.ChatMessage
+import com.oell.engine.CircuitBlocks
+import com.oell.engine.CircuitDraw
 import com.oell.engine.ConversationJournal
+import com.oell.engine.ConversationStore
 import com.oell.engine.FoundModel
 import com.oell.engine.GGUFEngine
 import com.oell.engine.GenOutcome
@@ -59,6 +62,8 @@ object OellRuntime {
     private const val KEY_PROFILE = "profile"
     private const val MMPROJ_FILE = "mmproj.gguf"
     private const val KEY_SPEAK = "speak"
+    private const val KEY_AUTOLOAD = "autoload"
+    private const val CHAT_FILE = "conversation.json"
     private const val KEY_BUBBLE = "bubble"
     private const val KEY_REMEMBER = "remember"
     private const val KEY_SUMMARIZE = "summarize"
@@ -185,6 +190,11 @@ object OellRuntime {
         if (copy.exists()) {
             mmproj = PickedFile(prefs.getString(KEY_MMPROJ_NAME, null) ?: MMPROJ_FILE, copy.length())
         }
+        // La conversation d'avant la fermeture revient ; elle est déjà au journal des souvenirs.
+        messages.addAll(ConversationStore.read(File(ctx.filesDir, CHAT_FILE)))
+        journalStart = messages.size
+        // Et le moteur se recharge, sauf si le dernier chargement n'a pas abouti.
+        if (stillGranted && prefs.getBoolean(KEY_AUTOLOAD, false)) loadEngine()
     }
 
     /** Enregistre le texte épinglé (nettoyé et limité à [SystemPrompts.MAX_PROFILE_CHARS]) ; un texte vide le retire. */
@@ -438,6 +448,9 @@ object OellRuntime {
         unloadEngine()
         status = EngineStatus.LOADING
         statusDetail = "Chargement du modèle…"
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Faux pendant le chargement : s'il fait tomber l'application, il ne sera pas retenté tout seul.
+        prefs.edit().putBoolean(KEY_AUTOLOAD, false).commit()
         scope.launch {
             val e = GGUFEngine(ctx)
             engine = e
@@ -458,6 +471,7 @@ object OellRuntime {
             }
             status = EngineStatus.READY
             statusDetail = detail
+            prefs.edit().putBoolean(KEY_AUTOLOAD, true).apply()
         }
     }
 
@@ -542,6 +556,7 @@ object OellRuntime {
         lastStats = null
         streamingText = start
         generating = true
+        saveChat(previous)
         appContext?.let(KeepAliveService::start)
         appContext?.let { ExitReport.note(it, generating = true) }
         // Une reprise se lit à la suite, sans relire ni couper le début.
@@ -565,7 +580,7 @@ object OellRuntime {
             val shown = StringBuilder(start)
             var lastPost = 0L
             val memory = if (remember) archive else ""
-            val sent = history.map(SystemPrompts::inItsLanguage)
+            val sent = history.map(::withCircuitNotes).map(SystemPrompts::inItsLanguage)
             val result = e.generateStream(sent, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory, summary) { piece ->
                 shown.append(piece)
                 val now = SystemClock.uptimeMillis()
@@ -599,6 +614,7 @@ object OellRuntime {
                     lastStats = statsBefore // garde le bouton « Continuer »
                     chatError = it.message ?: it.javaClass.simpleName
                 }
+            saveChat()
             result.getOrNull()?.let { summarizeIfNeeded(e, it) }
             streamingText = ""
             generating = false
@@ -631,6 +647,17 @@ object OellRuntime {
         engine?.cancelGeneration()
     }
 
+    private fun saveChat(pending: ChatMessage? = null) {
+        val ctx = appContext ?: return
+        val text = ConversationStore.encode(messages.toList() + listOfNotNull(pending))
+        scope.launch(journalWriter) { runCatching { ConversationStore.write(File(ctx.filesDir, CHAT_FILE), text) } }
+    }
+
+    private fun withCircuitNotes(message: ChatMessage) =
+        CircuitBlocks.annotate(message) { block ->
+            runCatching { CircuitDraw.render(block).notes }.getOrDefault(emptyList())
+        }
+
     fun clearChat() {
         speaker?.stop()
         // La conversation effacée de l'écran rejoint les souvenirs de la suivante.
@@ -641,6 +668,7 @@ object OellRuntime {
         summary = ""
         summarized = 0
         messages.clear()
+        saveChat()
         lastStats = null
         streamingText = ""
         chatError = null

@@ -52,6 +52,7 @@ import com.oell.engine.ChatMessage
 import com.oell.engine.CircuitBlocks
 import com.oell.engine.GenOutcome
 import com.oell.engine.LiveCommand
+import com.oell.engine.PlainMath
 import com.oell.engine.Role
 import com.oell.engine.TextStats
 import java.util.Locale
@@ -355,7 +356,7 @@ private fun Bubble(message: ChatMessage, zoom: Float) {
             base.glass(shape)
         }
         Column(modifier = styled.padding(12.dp)) {
-            SelectionContainer { Text(text = message.content, style = OellType.body.zoomed(zoom)) }
+            SelectionContainer { Text(text = PlainMath.clean(message.content), style = OellType.body.zoomed(zoom)) }
             val circuits = remember(message.content) { CircuitBlocks.find(message.content) }
             for (block in circuits) CircuitView(block)
             if (!isUser) {
