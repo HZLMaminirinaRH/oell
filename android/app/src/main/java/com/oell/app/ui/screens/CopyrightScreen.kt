@@ -48,7 +48,7 @@ fun CopyrightScreen(onBack: () -> Unit) {
 
         Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(20.dp)) {
             Text("Copyright © $year OELL", style = OellType.cardTitle)
-            Text("Logiciel libre : GNU GPL version 2 ou ultérieure, sans garantie.", style = OellType.body)
+            Text("Logiciel libre : licence Apache 2.0, sans garantie.", style = OellType.body)
             Spacer(Modifier.height(10.dp))
             Text(
                 "OELL est une application d'intelligence artificielle locale : le modèle s'exécute sur votre " +

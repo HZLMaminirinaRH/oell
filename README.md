@@ -2,7 +2,7 @@
 
 # oell — moteur d'inférence GGUF multimodal adaptatif (Android)
 
-**Contact :** [hzlmaminirinarh@duck.com](mailto:hzlmaminirinarh@duck.com)
+**Contact :** <hzlmaminirinarh@duck.com>
 
 `oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la
 vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne pas** et ne modifie
@@ -168,6 +168,5 @@ arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et re
 
 Copyright © 2026 HZLMaminirinaRH.
 
-oell est un logiciel libre : GNU GPL **version 2 ou ultérieure** (`GPL-2.0-or-later`), texte dans
-[`LICENSE`](LICENSE), sans aucune garantie. Permission supplémentaire pour le scanner de documents :
-[`NOTICE.md`](NOTICE.md). Les composants tiers et les modèles gardent leurs propres licences.
+oell est un logiciel libre sous licence [Apache 2.0](LICENSE) (`Apache-2.0`), sans aucune garantie. Composants
+tiers : [`NOTICE.md`](NOTICE.md). Les composants tiers et les modèles gardent leurs propres licences.

@@ -120,6 +120,6 @@ Voir le tableau « Résidence du projecteur » du README et `docs/llama-backend.
 
 - Préparation du moteur au chargement : 1er mot après 3 s à la première question (constaté sur téléphone).
 - Formules lisibles ; réponse brève aux remerciements ; boutons regroupés sous « ⋯ Plus ».
-- README, licence `GPL-2.0-or-later`, logo et contact.
+- README, licence `Apache-2.0` (choisie à la place de la GPL), logo et contact.
 - Constaté : fermeture par Android au repos en arrière-plan (mémoire) ; résumé des anciens échanges non enregistré.
 - Entre les sessions 2 et celle-ci : voir `git log` (non détaillé dans ce journal).
