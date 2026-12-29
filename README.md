@@ -2,6 +2,8 @@
 
 # oell — moteur d'inférence GGUF multimodal adaptatif (Android)
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25734818.svg)](https://doi.org/10.5281/zenodo.25734818)
+
 **Contact :** <hzlmaminirinarh@duck.com>
 
 `oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la
