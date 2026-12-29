@@ -6,6 +6,8 @@
 
 **Contact :** <hzlmaminirinarh@duck.com>
 
+**ORCID :** [0009-0009-2048-2688](https://orcid.org/0009-0009-2048-2688)
+
 `oell` exécute **hors-ligne** un modèle `.gguf` quantifié (cible : `gemma-4-E4B-it-Q3_K_M.gguf`), avec la
 vision via un projecteur `mmproj`, sur Android 11+ (API 30+). Il **n'entraîne pas** et ne modifie
 **jamais** les poids : ce qui évolue, c'est la configuration d'inférence (contexte, threads,
