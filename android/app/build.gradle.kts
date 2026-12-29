@@ -14,7 +14,7 @@ android {
         // versionCode croît à chaque exécution de la CI : Android refuse d'installer une version plus basse.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         // Surchargeable : gradle -Poell.versionName=0.2.0
-        versionName = providers.gradleProperty("oell.versionName").getOrElse("0.1.0")
+        versionName = providers.gradleProperty("oell.versionName").getOrElse("0.1.1")
 
         ndk { abiFilters += "arm64-v8a" }   // la bibliothèque Rust n'est produite que pour arm64
     }
@@ -31,6 +31,16 @@ android {
                 keyPassword = "android"
             }
         }
+        // Clé des releases : fichier et mot de passe viennent des secrets de la CI, jamais du dépôt.
+        create("oellRelease") {
+            val keystore = System.getenv("OELL_RELEASE_KEYSTORE_FILE")
+            if (keystore != null) {
+                storeFile = file(keystore)
+                storePassword = System.getenv("OELL_RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = "oell"
+                keyPassword = System.getenv("OELL_RELEASE_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -38,7 +48,10 @@ android {
             isMinifyEnabled = false
             if (System.getenv("OELL_DEBUG_KEYSTORE_FILE") != null) signingConfig = signingConfigs.getByName("oellDebug")
         }
-        release { isMinifyEnabled = false }   // pas de R8 tant que le JNI n'a pas ses règles de conservation
+        release {
+            isMinifyEnabled = false   // pas de R8 tant que le JNI n'a pas ses règles de conservation
+            if (System.getenv("OELL_RELEASE_KEYSTORE_FILE") != null) signingConfig = signingConfigs.getByName("oellRelease")
+        }
     }
 
     compileOptions {
