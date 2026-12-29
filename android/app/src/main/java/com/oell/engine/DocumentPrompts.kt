@@ -23,7 +23,10 @@ object DocumentPrompts {
 
     /** Consigne d'analyse d'une photo ; sans question, demande une description. */
     fun photo(question: String): String {
-        val ask = question.trim().ifEmpty { "Décris cette photo et dis ce qu'elle montre d'important." }
+        val ask = question.trim().ifEmpty {
+            "Décris l'image jointe. Si c'est une page de texte ou un sujet d'exercices, dis de quoi elle traite et " +
+                "énumère ses parties ; sinon, dis ce qu'elle montre d'important."
+        }
         return "$ask\nAppuie-toi seulement sur ce qui est visible ; si un détail est illisible ou incertain, dis-le. " +
             "Réponds en texte simple, sans LaTeX ni Markdown."
     }
