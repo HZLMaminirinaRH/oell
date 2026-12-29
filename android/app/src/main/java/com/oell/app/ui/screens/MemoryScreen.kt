@@ -1,5 +1,8 @@
 package com.oell.app.ui.screens
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import com.oell.app.ui.components.FillHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,9 +47,11 @@ fun MemoryScreen(onBack: () -> Unit) {
         PageHeader("Mémoire", "Vos connaissances. Toujours avec vous.", onBack)
         Spacer(Modifier.height(12.dp))
 
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+        val viewport = maxHeight
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(min = viewport),
+            verticalArrangement = FillHeight,
         ) {
             Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
                 Text(text = "À retenir sur vous", style = OellType.cardTitle)
@@ -162,6 +167,7 @@ fun MemoryScreen(onBack: () -> Unit) {
                     )
                 }
             }
+        }
         }
     }
 }

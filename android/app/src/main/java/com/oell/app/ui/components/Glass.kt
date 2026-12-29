@@ -1,5 +1,7 @@
 package com.oell.app.ui.components
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.unit.sp
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -70,9 +72,9 @@ fun MenuCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Image(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(30.dp))
+        Image(painter = painterResource(icon), contentDescription = null, modifier = Modifier.size(46.dp))
         Spacer(Modifier.height(6.dp))
-        Text(text = title, style = OellType.cardTitle, textAlign = TextAlign.Center)
+        Text(text = title, style = OellType.cardTitle.copy(fontSize = 20.sp), textAlign = TextAlign.Center)
         if (subtitle != null) {
             Text(text = subtitle, style = OellType.cardSubtitle, textAlign = TextAlign.Center)
         }
@@ -85,6 +87,7 @@ fun GlassButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val shape = RoundedCornerShape(50)
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)   // cible tactile Material
             .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
             .background(brush = GlassBrushes.fill, shape = shape)
@@ -93,6 +96,6 @@ fun GlassButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = text, style = OellType.cardTitle.copy(color = OellColors.GoldLight))
+        Text(text = text, style = OellType.cardTitle.copy(color = OellColors.GoldLight), textAlign = TextAlign.Center)
     }
 }

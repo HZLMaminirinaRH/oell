@@ -1,5 +1,8 @@
 package com.oell.app.ui.screens
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -64,6 +67,7 @@ private val Warning = Color(0xFFE5A07A)
  * Vision, étape « Document » : photo ou image choisie → lecture du texte sur l'appareil (Tesseract, après correction de
  * l'éclairage et redressement) → Gemma résume ou explique le texte lu, sans image.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () -> Unit) {
     val context = LocalContext.current
@@ -139,11 +143,19 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
         PageHeader("Vision", "Voyez. Comprenez. Interagissez.", onBack)
         Spacer(Modifier.height(12.dp))
 
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+        val viewport = maxHeight
+        // Tant qu'aucune image n'est choisie, la carte et ses trois boutons occupent tout l'écran.
+        val idle = selected == null && !busy && error == null
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (idle) viewport else 0.dp)
+                    .glass(RoundedCornerShape(16.dp)).padding(18.dp),
+                verticalArrangement = if (idle) Arrangement.SpaceEvenly else Arrangement.Top,
+            ) {
                 Text(text = "Lire un document", style = OellType.cardTitle)
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -167,7 +179,7 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                                 error = "Aucune application photo n'est disponible."
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                         enabled = !busy,
                     )
                     GlassButton(
@@ -175,7 +187,7 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                         onClick = {
                             pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                         enabled = !busy,
                     )
                 }
@@ -243,7 +255,10 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                     Spacer(Modifier.height(10.dp))
                     SelectionContainer { Text(text = text, style = OellType.body) }
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         GlassButton(text = "Copier", onClick = { copyText(context, text) })
                         GlassButton(
                             text = "Résumer",
@@ -282,6 +297,7 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
                     }
                 }
             }
+        }
         }
     }
 }

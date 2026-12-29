@@ -34,7 +34,7 @@ import com.oell.app.ui.theme.OellType
 
 /**
  * Accueil. Le paysage et la sphère occupent tout l'espace que ne prennent pas le logo, l'accroche, les quatre cartes
- * (calées en bas) et le pied de page ; sur un écran trop court, le contenu défile et le paysage garde 280 dp.
+ * (calées en bas) et le pied de page ; sur un écran trop court, le contenu défile et le paysage garde 200 dp.
  */
 @Composable
 fun HomeScreen(onNavigate: (String) -> Unit) {
@@ -43,13 +43,13 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
         val gap = 12.dp
         val sidePadding = 16.dp
         val cardWidth = (maxWidth - sidePadding * 2 - gap) / 2
-        val cardHeight = maxOf(84.dp, cardWidth * 0.47f)
+        val cardHeight = maxOf(128.dp, cardWidth * 0.75f)
         val insets = WindowInsets.safeDrawing.asPaddingValues()
         // Hauteur de tout ce qui n'est pas le paysage : marge 12 + logo 72 + 10 + slogan 44 + accroche 48 + 16
         // + écart minimal 16 avant les cartes + cartes (2 rangées et 10 entre elles) + 16 + pied de page 40 + barres système.
-        val fixedHeight = 12.dp + 72.dp + 10.dp + 44.dp + 48.dp + 16.dp + 16.dp + cardHeight * 2 + 10.dp + 16.dp + 40.dp +
+        val fixedHeight = 12.dp + 72.dp + 10.dp + 48.dp + 52.dp + 16.dp + 16.dp + cardHeight * 2 + 10.dp + 16.dp + 44.dp +
             insets.calculateTopPadding() + insets.calculateBottomPadding()
-        val heroHeight = (screenHeight - fixedHeight).coerceAtLeast(280.dp)
+        val heroHeight = (screenHeight - fixedHeight).coerceAtLeast(200.dp)
 
         Column(
             modifier = Modifier

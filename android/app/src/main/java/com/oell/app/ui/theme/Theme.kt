@@ -44,25 +44,37 @@ object OellType {
     private val sans = FontFamily.Default
 
     val slogan = TextStyle(
-        fontFamily = sans, fontSize = 12.sp, lineHeight = 22.sp, letterSpacing = 2.5.sp, color = OellColors.TextSlogan,
+        fontFamily = sans, fontSize = 15.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, color = OellColors.TextSlogan, letterSpacing = 1.5.sp,
     )
-    val tagline = TextStyle(fontFamily = sans, fontSize = 16.sp, lineHeight = 24.sp, color = OellColors.TextPrimary)
+    val tagline = TextStyle(
+        fontFamily = sans, fontSize = 17.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, color = OellColors.TextPrimary,
+    )
     val cardTitle = TextStyle(
-        fontFamily = sans, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = OellColors.TextPrimary,
+        fontFamily = sans, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = OellColors.TextPrimary,
     )
-    val cardSubtitle = TextStyle(fontFamily = sans, fontSize = 11.sp, color = OellColors.TextMuted)
-    val button = TextStyle(fontFamily = sans, fontSize = 20.sp, letterSpacing = 0.4.sp, color = OellColors.GoldLight)
+    val cardSubtitle = TextStyle(
+        fontFamily = sans, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = OellColors.TextMuted,
+    )
+    val button = TextStyle(
+        fontFamily = sans, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, color = OellColors.GoldLight, letterSpacing = 0.4.sp,
+    )
     val pageTitle = TextStyle(
-        fontFamily = sans, fontSize = 22.sp, fontWeight = FontWeight.Medium, color = OellColors.TextPrimary,
+        fontFamily = sans, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = OellColors.TextPrimary,
     )
-    val pageSubtitle = TextStyle(fontFamily = sans, fontSize = 12.sp, color = OellColors.TextMuted)
-    val body = TextStyle(fontFamily = sans, fontSize = 14.sp, lineHeight = 21.sp, color = OellColors.TextPrimary)
-    val footer = TextStyle(fontFamily = sans, fontSize = 10.sp, color = OellColors.TextMuted)
+    val pageSubtitle = TextStyle(
+        fontFamily = sans, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = OellColors.TextMuted,
+    )
+    val body = TextStyle(
+        fontFamily = sans, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal, color = OellColors.TextPrimary,
+    )
+    val footer = TextStyle(
+        fontFamily = sans, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = OellColors.TextMuted,
+    )
 
     /** « OELL » : capitales, italique, souligné. Android n'embarque pas Arial : SansSerif (Roboto) en tient lieu. */
     val oellMark = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontSize = 11.sp,
+        fontSize = 15.sp,
         fontWeight = FontWeight.Bold,
         fontStyle = FontStyle.Italic,
         textDecoration = TextDecoration.Underline,

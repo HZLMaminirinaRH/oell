@@ -67,6 +67,8 @@ object OellRuntime {
     private const val KEY_BUBBLE = "bubble"
     private const val KEY_REMEMBER = "remember"
     private const val KEY_SUMMARIZE = "summarize"
+    private const val KEY_SUMMARY = "summary_text"
+    private const val KEY_SUMMARIZED = "summary_upto"
     private const val JOURNAL_FILE = "journal.txt"
     private const val KEY_FOLDER = "model_folder"
     private const val MAX_TOKENS = 768
@@ -193,6 +195,11 @@ object OellRuntime {
         // La conversation d'avant la fermeture revient ; elle est déjà au journal des souvenirs.
         messages.addAll(ConversationStore.read(File(ctx.filesDir, CHAT_FILE)))
         journalStart = messages.size
+        // Le résumé glissant revient avec sa conversation.
+        if (messages.isNotEmpty()) {
+            summary = prefs.getString(KEY_SUMMARY, null).orEmpty()
+            summarized = prefs.getInt(KEY_SUMMARIZED, 0).coerceIn(0, messages.size)
+        }
         // Et le moteur se recharge, sauf si le dernier chargement n'a pas abouti.
         if (stillGranted && prefs.getBoolean(KEY_AUTOLOAD, false)) loadEngine()
     }
@@ -245,6 +252,7 @@ object OellRuntime {
             if ((it.stop == "EndOfTurn" || it.stop == "MaxTokens") && it.text.isNotBlank()) {
                 summary = it.text.trim()
                 summarized = batch.upTo
+                saveSummary()
             }
         }
         watch.cancel()
@@ -657,8 +665,17 @@ object OellRuntime {
         engine?.cancelGeneration()
     }
 
+    private fun saveSummary() {
+        val ctx = appContext ?: return
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SUMMARY, summary)
+            .putInt(KEY_SUMMARIZED, summarized)
+            .apply()
+    }
+
     private fun saveChat(pending: ChatMessage? = null) {
         val ctx = appContext ?: return
+        saveSummary()
         val text = ConversationStore.encode(messages.toList() + listOfNotNull(pending))
         scope.launch(journalWriter) { runCatching { ConversationStore.write(File(ctx.filesDir, CHAT_FILE), text) } }
     }

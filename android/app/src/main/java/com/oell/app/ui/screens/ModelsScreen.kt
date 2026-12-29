@@ -1,5 +1,10 @@
 package com.oell.app.ui.screens
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import com.oell.app.ui.components.FillHeight
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -64,11 +69,16 @@ fun ModelsScreen(onBack: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         PageHeader("Modèles GGUF", "Choisissez vos cerveaux.", onBack)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(12.dp))
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+        val viewport = maxHeight
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(min = viewport),
+            verticalArrangement = FillHeight,
+        ) {
 
         OellRuntime.lastExit?.let { report ->
             Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
@@ -76,10 +86,8 @@ fun ModelsScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 SelectionContainer { Text(text = report, style = OellType.footer) }
             }
-            Spacer(Modifier.height(14.dp))
         }
         FolderCard(enabled = copying == null, onPickFolder = { folderPicker.launch(null) })
-        Spacer(Modifier.height(14.dp))
         FileCard(
             title = "Modèle principal",
             hint = "Fichier .gguf (≈ 3,8 Go pour Gemma 4 E4B Q3_K_M), lu en place : aucune copie.",
@@ -89,7 +97,6 @@ fun ModelsScreen(onBack: () -> Unit) {
             progress = null,
             onPick = { modelPicker.launch(arrayOf("*/*")) },
         )
-        Spacer(Modifier.height(14.dp))
         FileCard(
             title = "Projecteur de vision (mmproj)",
             hint = "Optionnel. Copié dans le stockage privé de l'application (≈ 1 Go) : le moteur le charge par chemin.",
@@ -99,12 +106,14 @@ fun ModelsScreen(onBack: () -> Unit) {
             progress = copying,
             onPick = { mmprojPicker.launch(arrayOf("*/*")) },
         )
-        Spacer(Modifier.height(14.dp))
         EngineCard()
+        }
+        }
     }
 }
 
 /** Les .gguf d'un dossier : un toucher choisit le modèle, ou le projecteur si son nom contient « mmproj ». */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FolderCard(enabled: Boolean, onPickFolder: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(18.dp)) {
@@ -137,7 +146,10 @@ private fun FolderCard(enabled: Boolean, onPickFolder: () -> Unit) {
                 Text(text = "Aucun fichier .gguf dans ce dossier.", style = OellType.cardSubtitle)
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             GlassButton(text = "Choisir le dossier", onClick = onPickFolder, enabled = enabled)
             if (OellRuntime.hasFolder) {
                 GlassButton(text = "Actualiser", onClick = OellRuntime::scanFolder, enabled = !OellRuntime.scanning)

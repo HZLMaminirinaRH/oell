@@ -38,7 +38,6 @@ dictée et mode Live, lecture vocale, bulle, paliers thermiques, schémas de cir
 **Limites connues**
 
 - Le modèle peut se tromper, en mathématiques aussi : vérifier avant de diffuser.
-- Le résumé des anciens échanges n'est pas enregistré : il est perdu après une fermeture.
 - Au repos en arrière-plan, Android peut fermer l'application pour libérer de la mémoire.
 - La lecture vocale ne chante pas.
 
@@ -160,7 +159,7 @@ arrière échoue aussi, le moteur se déclare irrécupérable (`Poisoned`) et re
   (1024 et 4096). Une autre taille de Gemma demande son propre coût. Le projecteur, lui, pèse ≈ 950 Mo.
 - **Comparaison de sorties** : `chat` n'a pas d'option d'échantillonnage déterministe (`top_k 1`), donc les
   A/B ne peuvent pas comparer les textes ; ils comparent les nombres de jetons du prompt.
-- **Prochains travaux** : enregistrer le résumé des anciens échanges ; lecture des sujets de mathématiques en photo.
+- **Prochains travaux** : lecture des sujets de mathématiques en photo.
 - **Plus tard** : persistance de la KV du prompt système, projecteur « vision seule » ou Q8_0 (l'encodeur audio
   est chargé inutilement), threads du prompt et du décodage séparés, audio.
 

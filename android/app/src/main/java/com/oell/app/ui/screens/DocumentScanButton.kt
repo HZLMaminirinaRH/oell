@@ -1,5 +1,7 @@
 package com.oell.app.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.unit.dp
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -60,7 +62,7 @@ internal fun DocumentScanButton(enabled: Boolean, onImage: (Uri) -> Unit, onProb
                     }
             }
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
         enabled = enabled,
     )
 }
