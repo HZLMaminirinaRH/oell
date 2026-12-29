@@ -154,7 +154,7 @@ fun VisionScreen(onBack: () -> Unit, onOpenChat: () -> Unit, onOpenModels: () ->
             Column(
                 modifier = Modifier.fillMaxWidth().heightIn(min = if (idle) viewport else 0.dp)
                     .glass(RoundedCornerShape(16.dp)).padding(18.dp),
-                verticalArrangement = if (idle) Arrangement.SpaceEvenly else Arrangement.Top,
+                verticalArrangement = if (idle) Arrangement.Center else Arrangement.Top,
             ) {
                 Text(text = "Lire un document", style = OellType.cardTitle)
                 Spacer(Modifier.height(6.dp))

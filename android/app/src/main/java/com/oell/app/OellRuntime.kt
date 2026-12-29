@@ -463,6 +463,8 @@ object OellRuntime {
             val e = GGUFEngine(ctx)
             engine = e
             val loaded = e.initEngine(Uri.parse(uriString))
+            // Un autre fichier choisi pendant le chargement a fermé ce moteur : ne rien déclarer « Prêt ».
+            if (engine !== e) return@launch
             if (loaded.isFailure) {
                 e.close()
                 engine = null
@@ -488,6 +490,7 @@ object OellRuntime {
             )
             e.generateStream(warmup, 1) { true }
             thermalHot = false
+            if (engine !== e) return@launch
             status = EngineStatus.READY
             statusDetail = detail
         }

@@ -1,0 +1,19 @@
+{
+  "title": "oell",
+  "upload_type": "software",
+  "license": "Apache-2.0",
+  "description": "Moteur d'inférence GGUF multimodal adaptatif, hors ligne, pour Android (Rust, llama.cpp et Kotlin).",
+  "creators": [
+    {
+      "name": "HZLMaminirinaRH",
+      "orcid": "0009-0009-2048-2688"
+    }
+  ],
+  "keywords": [
+    "android",
+    "llm",
+    "inference-engine",
+    "gguf",
+    "offline"
+  ]
+}

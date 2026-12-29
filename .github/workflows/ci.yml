@@ -188,12 +188,18 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Lien direct vers l'APK, installable depuis le téléphone : pré-version « dev » remplacée à chaque push sur main.
+      # Lien direct vers l'APK, installable depuis le téléphone : pré-version « dev » dont l'APK est remplacé à chaque push sur main.
       - name: Publier l'APK (pré-version « dev »)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk oell-debug.apk
-          gh release delete dev --cleanup-tag --yes || true
-          gh release create dev oell-debug.apk --prerelease --title "OELL dev (APK debug)" --notes "Build ${GITHUB_SHA::7} du $(date -u +%F) · signature SHA-256 ${OELL_APK_SHA256:0:16}…"
+          notes="Build ${GITHUB_SHA::7} du $(date -u +%F) · signature SHA-256 ${OELL_APK_SHA256:0:16}…"
+          # Jamais de nouvelle publication si « dev » existe : Zenodo archive chaque release publiée.
+          if gh release view dev >/dev/null 2>&1; then
+            gh release upload dev oell-debug.apk --clobber
+            gh release edit dev --notes "$notes"
+          else
+            gh release create dev oell-debug.apk --prerelease --title "OELL dev (APK debug)" --notes "$notes"
+          fi
