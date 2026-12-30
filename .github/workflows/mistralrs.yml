@@ -27,7 +27,7 @@ jobs:
         with:
           key: mistralrs-host
       - name: Vérifier la résolution et la compilation de la feature mistralrs
-        run: cargo check --features mistralrs
+        run: cargo check --features mistralrs --example banc_mistralrs
       - name: Vérifier que les tests par défaut restent verts
         run: cargo test --lib
 

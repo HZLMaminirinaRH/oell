@@ -56,3 +56,7 @@ codegen-units = 1
 # Avec "abort", la moindre panique tuerait toute l'application Android.
 panic = "unwind"
 strip = true
+
+[[example]]
+name = "banc_mistralrs"
+required-features = ["mistralrs"]
