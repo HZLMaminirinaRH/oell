@@ -1,0 +1,31 @@
+name: mistralrs-check
+
+on:
+  push:
+    branches: [feat/backend-mistralrs]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mistralrs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-mistralrs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mistralrs-host
+      - name: Vérifier la résolution et la compilation de la feature mistralrs
+        run: cargo check --features mistralrs
+      - name: Vérifier que les tests par défaut restent verts
+        run: cargo test --lib
