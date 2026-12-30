@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 
-use mistralrs::{RequestBuilder, Response, TextMessageRole};
+use mistralrs::{MultimodalMessages, RequestBuilder, Response, TextMessageRole};
 
 use crate::backend::Backend;
 use crate::error::OellError;
@@ -134,9 +134,24 @@ impl Backend for MistralRsBackend {
         let model = self.model.as_ref().expect("modèle chargé");
         let thermal = self.thermal_tier.clone();
 
-        let mut builder = RequestBuilder::new()
-            .add_message(TextMessageRole::User, req.prompt.clone())
-            .set_sampler_max_len(req.max_new_tokens as usize);
+        let mut builder = if req.images.is_empty() {
+            RequestBuilder::new().add_message(TextMessageRole::User, req.prompt.clone())
+        } else {
+            let mut imgs = Vec::with_capacity(req.images.len());
+            for raw in &req.images {
+                let img = image::load_from_memory(raw)
+                    .map_err(|e| OellError::InvalidArgument(format!("image invalide : {e}")))?;
+                imgs.push(img);
+            }
+            let msgs = MultimodalMessages::new().add_image_message(
+                TextMessageRole::User,
+                req.prompt.clone(),
+                imgs,
+                model,
+            );
+            RequestBuilder::from(msgs)
+        }
+        .set_sampler_max_len(req.max_new_tokens as usize);
 
         if req.sampling.temperature > 0.0 {
             builder = builder.set_sampler_temperature(req.sampling.temperature as f64);
