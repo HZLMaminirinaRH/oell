@@ -63,3 +63,11 @@ jobs:
         run: ls -lh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
       - name: Contrôles de la bibliothèque (JNI, dépendances, alignement 16 Kio)
         run: sh scripts/check-android-lib.sh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
+
+      - name: Publier liboell_core.so (artefact)
+        uses: actions/upload-artifact@v7
+        with:
+          name: liboell_core-mistralrs-arm64
+          path: android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
+          if-no-files-found: error
+          retention-days: 7
