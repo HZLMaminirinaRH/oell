@@ -62,20 +62,16 @@ impl MistralRsBackend {
             .model_fd
             .as_ref()
             .ok_or_else(|| OellError::InvalidArgument("aucun modèle GGUF chargé".into()))?;
-        let model_path = fd_path(model_fd);
-        let dir = model_path
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let file = model_path
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let mut files = vec![model_fd.as_raw_fd().to_string()];
+        if let Some(mmproj_fd) = self.mmproj_fd.as_ref() {
+            files.push(mmproj_fd.as_raw_fd().to_string());
+        }
 
         let built = self
             .runtime
             .block_on(async {
-                mistralrs::GgufModelBuilder::new(dir, vec![file])
+                mistralrs::GgufModelBuilder::new("/proc/self/fd".to_string(), files)
+                    .with_force_cpu()
                     .build()
                     .await
             })

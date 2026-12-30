@@ -26,18 +26,30 @@ fn read_vm_rss_mb() -> Option<f64> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    let path = args
-        .get(1)
+    let mut pos = Vec::new();
+    let mut mmproj: Option<String> = None;
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--mmproj" {
+            mmproj = it.next();
+        } else {
+            pos.push(a);
+        }
+    }
+    let path = pos
+        .first()
         .map(String::as_str)
         .unwrap_or("/sdcard/Gguf/Agemma-3-4b-it-Q4_K_M.gguf");
-    let prompt = args
-        .get(2)
+    let prompt = pos
+        .get(1)
         .map(String::as_str)
         .unwrap_or("Explique en 3 phrases concises comment fonctionne le cache KV dans un LLM.");
-    let max_new_tokens: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(128);
+    let max_new_tokens: u32 = pos.get(2).and_then(|s| s.parse().ok()).unwrap_or(128);
 
     eprintln!("[banc] modèle : {path}");
+    if let Some(m) = mmproj.as_deref() {
+        eprintln!("[banc] mmproj : {m}");
+    }
     eprintln!("[banc] max_new_tokens : {max_new_tokens}");
     if let Some(rss) = read_vm_rss_mb() {
         eprintln!("[banc] RSS initial : {rss:.1} Mo");
@@ -49,6 +61,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut backend = MistralRsBackend::new();
     let t_load = Instant::now();
     backend.load_model(fd)?;
+    if let Some(m) = mmproj.as_deref() {
+        let mm_file = File::open(m)?;
+        backend.load_projector(mm_file.into())?;
+    }
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
 
     let req = GenRequest {
