@@ -17,6 +17,8 @@ pub mod gguf;
 pub mod inference;
 #[cfg(feature = "llama")]
 pub mod llama;
+#[cfg(feature = "mistralrs")]
+pub mod mistralrs;
 pub mod model;
 pub mod ocrprep;
 pub mod policy;
