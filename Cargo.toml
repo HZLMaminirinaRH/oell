@@ -20,6 +20,7 @@ serde_json = "1"
 mistralrs = { version = "0.8.1", optional = true }
 tokio = { version = "1", features = ["rt"], optional = true }
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
+toktrie_hf_tokenizers = { version = "=1.9.1", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.13"
@@ -29,7 +30,7 @@ default = []
 # Backend d'inférence réel : compile llama.cpp (commit épinglé) et la coquille C++ `csrc/`.
 # Voir build.rs pour les variables d'environnement (LLAMA_CPP_DIR, OELL_GGML_NATIVE…).
 llama = ["dep:cmake"]
-mistralrs = ["dep:mistralrs", "dep:tokio", "dep:tokenizers"]
+mistralrs = ["dep:mistralrs", "dep:tokio", "dep:tokenizers", "dep:toktrie_hf_tokenizers"]
 
 [build-dependencies]
 cmake = { version = "0.1", optional = true }
