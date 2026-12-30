@@ -14,6 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  NDK_VERSION: "28.2.13676358"
 
 jobs:
   check-mistralrs:
@@ -29,3 +30,36 @@ jobs:
         run: cargo check --features mistralrs
       - name: Vérifier que les tests par défaut restent verts
         run: cargo test --lib
+
+  build-android-mistralrs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_NDK_PLATFORM: "30"
+      RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mistralrs-android-arm64
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Installer NDK r28c
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          NDK="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          for v in ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK ANDROID_NDK_LATEST_HOME; do
+            echo "$v=$NDK" >> "$GITHUB_ENV"
+          done
+      - name: Compiler liboell_core.so (arm64-v8a, mistralrs)
+        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --features mistralrs
+      - name: Taille de liboell_core.so
+        run: ls -lh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
+      - name: Contrôles de la bibliothèque (JNI, dépendances, alignement 16 Kio)
+        run: sh scripts/check-android-lib.sh android/app/src/main/jniLibs/arm64-v8a/liboell_core.so
