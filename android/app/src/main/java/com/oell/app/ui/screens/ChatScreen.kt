@@ -1,5 +1,6 @@
 package com.oell.app.ui.screens
 
+import android.app.Activity
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -96,6 +97,7 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     var openedFor by remember { mutableStateOf(-1) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmQuit by remember { mutableStateOf(false) }
     val dictation = remember(context) {
         if (!Dictation.available(context)) {
             null
@@ -232,6 +234,10 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                             menuOpen = false
                             OellRuntime.toggleBubble()
                         }
+                        MenuEntry(if (OellRuntime.latex) "Formules en LaTeX ✓" else "Formules en LaTeX") {
+                            menuOpen = false
+                            OellRuntime.toggleLatex()
+                        }
                         if (messages.isNotEmpty() && !generating) {
                             HorizontalDivider()
                             MenuEntry("Nouvelle session avec relais") {
@@ -249,6 +255,11 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                                 confirmClear = true
                             }
                         }
+                        HorizontalDivider()
+                        MenuEntry("Quitter OELL…") {
+                            menuOpen = false
+                            confirmQuit = true
+                        }
                     }
                 }
             }
@@ -256,6 +267,22 @@ fun ChatScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
                 Text(text = "Live actif : dites « envoie maintenant » ou touchez Envoyer.", style = OellType.footer)
             }
             micProblem?.let { Text(text = "⚠ $it", style = OellType.cardSubtitle.copy(color = Warning)) }
+            if (confirmQuit) {
+                AlertDialog(
+                    onDismissRequest = { confirmQuit = false },
+                    title = { Text("Quitter OELL ?") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                confirmQuit = false
+                                dictation?.close()
+                                (context as? Activity)?.let(OellRuntime::quit)
+                            },
+                        ) { Text("Quitter") }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmQuit = false }) { Text("Annuler") } },
+                )
+            }
             if (confirmClear) {
                 AlertDialog(
                     onDismissRequest = { confirmClear = false },
@@ -394,7 +421,7 @@ private fun Bubble(message: ChatMessage, zoom: Float) {
             base.glass(shape)
         }
         Column(modifier = styled.padding(12.dp)) {
-            SelectionContainer { Text(text = PlainMath.clean(message.content), style = OellType.body.zoomed(zoom)) }
+            SelectionContainer { Text(text = if (OellRuntime.latex) message.content else PlainMath.clean(message.content), style = OellType.body.zoomed(zoom)) }
             val circuits = remember(message.content) { CircuitBlocks.find(message.content) }
             for (block in circuits) CircuitView(block)
             if (!isUser) {

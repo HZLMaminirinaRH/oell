@@ -5,6 +5,11 @@ package com.oell.engine
  * rapide (pas d'encodeur de vision) et cela ne chauffe pas comme l'analyse d'une image.
  */
 object DocumentPrompts {
+    /** Un ancien tour avec photo : le modèle ne voit plus l'image, il doit le savoir au lieu d'inventer. */
+    fun withoutImage(content: String): String = if (!content.startsWith("[Photo] ")) content else
+        "$content\n(L'image n'est plus disponible. Si la question suivante demande son contenu exact, " +
+            "ne l'invente pas : demande de renvoyer la photo avec la question.)"
+
     /** Longueur maximale du texte transmis : il doit tenir dans le contexte avec la consigne et la réponse. */
     const val MAX_CHARS = 3000
 

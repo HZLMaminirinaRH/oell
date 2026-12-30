@@ -125,3 +125,4 @@ Voir le tableau « Résidence du projecteur » du README et `docs/llama-backend.
 - Entre les sessions 2 et celle-ci : voir `git log` (non détaillé dans ce journal).
 - Résumé des anciens échanges désormais enregistré ; textes agrandis (15 sp au moins), zoom au pincement sur les autres écrans (non encore constaté sur téléphone).
 - Préparation du moteur après une photo (le cache est effacé par le tour avec image) : effet à mesurer sur téléphone.
+- 0.1.3 : « Quitter », option « Formules en LaTeX », photo signalée absente aux tours suivants, mention Gemma 4 retirée de Modèles.

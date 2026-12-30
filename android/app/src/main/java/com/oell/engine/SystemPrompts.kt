@@ -74,3 +74,9 @@ object SystemPrompts {
         return if (pinned.isEmpty()) BASE else "$BASE\n\nÀ retenir sur l'utilisateur (écrit par lui, à respecter) :\n$pinned"
     }
 }
+
+/** Le choix « Formules en LaTeX » remplace la demande de texte simple de la consigne. */
+fun latexRule(prompt: String, latex: Boolean): String = if (!latex) prompt else prompt.replace(
+    "Écris les formules en texte simple (CO2, H2O), sans LaTeX.",
+    "Écris les formules mathématiques en LaTeX exact, entre des signes dollar.",
+)

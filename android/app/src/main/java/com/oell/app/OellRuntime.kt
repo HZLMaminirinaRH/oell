@@ -1,5 +1,9 @@
 package com.oell.app
 
+import kotlin.system.exitProcess
+import com.oell.engine.latexRule
+import com.oell.engine.DocumentPrompts
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -68,6 +72,7 @@ object OellRuntime {
     private const val KEY_BUBBLE = "bubble"
     private const val KEY_REMEMBER = "remember"
     private const val KEY_SUMMARIZE = "summarize"
+    private const val KEY_LATEX = "latex"
     private const val KEY_SUMMARY = "summary_text"
     private const val KEY_SUMMARIZED = "summary_upto"
     private const val JOURNAL_FILE = "journal.txt"
@@ -124,6 +129,9 @@ object OellRuntime {
     /** Icône flottante par-dessus les autres applications (choix mémorisé). */
     var bubble by mutableStateOf(false)
         private set
+    /** Formules demandées et affichées en code LaTeX (choix de l'utilisateur). */
+    var latex by mutableStateOf(false)
+        private set
     /** Résumer les échanges qui sortent de la fenêtre (choix de l'utilisateur, désactivé au départ). */
     var summarizeLong by mutableStateOf(false)
         private set
@@ -168,6 +176,7 @@ object OellRuntime {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         profile = SystemPrompts.cleanProfile(prefs.getString(KEY_PROFILE, null).orEmpty())
         speakReplies = prefs.getBoolean(KEY_SPEAK, false)
+        latex = prefs.getBoolean(KEY_LATEX, false)
         ExitReport.install(ctx)
         lastExit = runCatching { ExitReport.read(ctx) }.getOrNull()
         bubble = prefs.getBoolean(KEY_BUBBLE, false) && Settings.canDrawOverlays(ctx)
@@ -290,6 +299,11 @@ object OellRuntime {
     }
 
     /** Active ou coupe la bulle ; sans l'autorisation d'Android, ouvre d'abord son réglage. */
+    fun toggleLatex() {
+        latex = !latex
+        appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putBoolean(KEY_LATEX, latex)?.apply()
+    }
+
     fun toggleBubble() {
         val ctx = appContext ?: return
         if (!bubble && !Settings.canDrawOverlays(ctx)) {
@@ -486,7 +500,7 @@ object OellRuntime {
             statusDetail = "Préparation de la première réponse…"
             sampleThermal(e)
             val warmup = listOf(
-                ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, emptyList())),
+                ChatMessage(Role.SYSTEM, latexRule(SystemPrompts.forConversation(profile, emptyList()), latex)),
                 ChatMessage(Role.USER, "Bonjour"),
             )
             e.generateStream(warmup, 1) { true }
@@ -581,11 +595,12 @@ object OellRuntime {
     private fun prepareAfterPhoto(e: GGUFEngine) {
         val history = buildList {
             val asked = messages.filter { it.role == Role.USER }.map { it.content }
-            add(ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, asked)))
+            add(ChatMessage(Role.SYSTEM, latexRule(SystemPrompts.forConversation(profile, asked), latex)))
             addAll(messages)
             add(ChatMessage(Role.USER, "Merci")) // question factice : seul ce qui la précède sera réutilisé
         }
         val sent = history.map(::withCircuitNotes).map(SystemPrompts::inItsLanguage)
+                .map(::withPhotoNotes)
         val known = summary
         sampleThermal(e)
         preparation = scope.launch {
@@ -630,7 +645,7 @@ object OellRuntime {
             }
             val history = buildList {
                 val asked = messages.filter { it.role == Role.USER }.map { it.content }
-                add(ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, asked)))
+                add(ChatMessage(Role.SYSTEM, latexRule(SystemPrompts.forConversation(profile, asked), latex)))
                 addAll(messages)
                 previous?.let { add(it) } // en dernier : le moteur la prolonge
                 // La bulle montre un libellé court ; le modèle reçoit la consigne complète.
@@ -640,6 +655,7 @@ object OellRuntime {
             var lastPost = 0L
             val memory = if (remember) archive else ""
             val sent = history.map(::withCircuitNotes).map(SystemPrompts::inItsLanguage)
+                .map(::withPhotoNotes)
             val result = e.generateStream(sent, MAX_TOKENS, photo?.jpeg, photo?.tokens ?: 0, memory, summary) { piece ->
                 shown.append(piece)
                 val now = SystemClock.uptimeMillis()
@@ -723,6 +739,22 @@ object OellRuntime {
         val text = ConversationStore.encode(messages.toList() + listOfNotNull(pending))
         scope.launch(journalWriter) { runCatching { ConversationStore.write(File(ctx.filesDir, CHAT_FILE), text) } }
     }
+
+    /** Ferme vraiment OELL : moteur, service et bulle s'arrêtent ; la conversation est déjà enregistrée. */
+    fun quit(activity: Activity) {
+        speaker?.stop()
+        engine?.cancelGeneration()
+        KeepAliveService.stop()
+        activity.finishAndRemoveTask()
+        scope.launch {
+            scope.launch(journalWriter) {}.join() // après les écritures en attente
+            delay(700)
+            exitProcess(0) // sortie volontaire : pas comptée comme une fermeture anormale
+        }
+    }
+
+    private fun withPhotoNotes(message: ChatMessage) =
+        if (message.role != Role.USER) message else ChatMessage(Role.USER, DocumentPrompts.withoutImage(message.content))
 
     private fun withCircuitNotes(message: ChatMessage) =
         CircuitBlocks.annotate(message) { block ->

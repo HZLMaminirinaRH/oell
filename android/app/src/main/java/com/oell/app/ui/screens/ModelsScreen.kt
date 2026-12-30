@@ -90,7 +90,7 @@ fun ModelsScreen(onBack: () -> Unit) {
         FolderCard(enabled = copying == null, onPickFolder = { folderPicker.launch(null) })
         FileCard(
             title = "Modèle principal",
-            hint = "Fichier .gguf (≈ 3,8 Go pour Gemma 4 E4B Q3_K_M), lu en place : aucune copie.",
+            hint = "Fichier .gguf, lu en place : aucune copie.",
             file = OellRuntime.model,
             actionLabel = "Choisir un fichier .gguf",
             enabled = copying == null,
