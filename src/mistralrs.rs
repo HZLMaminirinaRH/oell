@@ -147,7 +147,6 @@ impl Backend for MistralRsBackend {
                 TextMessageRole::User,
                 req.prompt.clone(),
                 imgs,
-                model,
             );
             RequestBuilder::from(msgs)
         }
