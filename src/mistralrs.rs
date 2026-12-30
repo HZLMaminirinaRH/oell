@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 
+use mistralrs::{RequestBuilder, Response, TextMessageRole};
+
 use crate::backend::Backend;
 use crate::error::OellError;
 use crate::inference::{Flow, GenRequest, GenStats, StopReason};
@@ -19,6 +21,10 @@ use crate::vision::DEFAULT_IMAGE_TOKENS;
 /// qui attendent un `Path` sans dupliquer le fichier GGUF sur disque.
 fn fd_path(fd: &OwnedFd) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+}
+
+fn thermal_critical(tier: &Option<Arc<AtomicI32>>) -> bool {
+    tier.as_ref().is_some_and(|t| t.load(Ordering::Relaxed) >= 3)
 }
 
 pub struct MistralRsBackend {
@@ -48,41 +54,34 @@ impl MistralRsBackend {
     }
 
     /// Charge (une seule fois) le modèle GGUF dans `mistralrs`.
-    /// À ajuster à la première compilation selon l'API exacte de `mistralrs 0.8.1`
-    /// (`GgufModelBuilder` + support `mmproj` éventuel).
-    fn ensure_loaded(&mut self) -> Result<&mistralrs::Model, OellError> {
-        if self.model.is_none() {
-            let model_fd = self
-                .model_fd
-                .as_ref()
-                .ok_or_else(|| OellError::InvalidArgument("aucun modèle GGUF chargé".into()))?;
-            let model_path = fd_path(model_fd);
-            let dir = model_path
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let file = model_path
-                .file_name()
-                .map(|f| f.to_string_lossy().into_owned())
-                .unwrap_or_default();
-
-            let built = self
-                .runtime
-                .block_on(async {
-                    mistralrs::GgufModelBuilder::new(dir, vec![file])
-                        .build()
-                        .await
-                })
-                .map_err(|e| OellError::Backend(format!("mistralrs build: {e}")))?;
-            self.model = Some(built);
+    fn ensure_loaded(&mut self) -> Result<(), OellError> {
+        if self.model.is_some() {
+            return Ok(());
         }
-        Ok(self.model.as_ref().expect("modèle chargé"))
-    }
-
-    fn is_thermal_critical(&self) -> bool {
-        self.thermal_tier
+        let model_fd = self
+            .model_fd
             .as_ref()
-            .is_some_and(|t| t.load(Ordering::Relaxed) >= 3)
+            .ok_or_else(|| OellError::InvalidArgument("aucun modèle GGUF chargé".into()))?;
+        let model_path = fd_path(model_fd);
+        let dir = model_path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = model_path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let built = self
+            .runtime
+            .block_on(async {
+                mistralrs::GgufModelBuilder::new(dir, vec![file])
+                    .build()
+                    .await
+            })
+            .map_err(|e| OellError::Backend(format!("mistralrs build: {e}")))?;
+        self.model = Some(built);
+        Ok(())
     }
 }
 
@@ -107,8 +106,7 @@ impl Backend for MistralRsBackend {
     fn rebuild_context(&mut self, policy: &Policy) -> Result<(), OellError> {
         // Les poids restent en mémoire : on met à jour la politique active sans recréer `self.model`.
         self.policy = Some(policy.clone());
-        let _ = self.ensure_loaded()?;
-        Ok(())
+        self.ensure_loaded()
     }
 
     fn generate(
@@ -117,7 +115,7 @@ impl Backend for MistralRsBackend {
         cancel: &AtomicBool,
         on_piece: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<GenStats, OellError> {
-        if self.is_thermal_critical() {
+        if thermal_critical(&self.thermal_tier) {
             return Ok(GenStats {
                 prompt_tokens: 0,
                 generated_tokens: 0,
@@ -132,13 +130,80 @@ impl Backend for MistralRsBackend {
             });
         }
 
-        let _model = self.ensure_loaded()?;
-        let _ = (req, on_piece);
-        // TODO (après téléchargement Wi-Fi et premier `cargo check --features mistralrs -j 1`) :
-        // brancher `stream_chat_request` avec sampling, images et comptage des jetons.
-        Err(OellError::Backend(
-            "mistralrs: streaming non encore câblé (voir TODO dans src/mistralrs.rs)".into(),
-        ))
+        self.ensure_loaded()?;
+        let model = self.model.as_ref().expect("modèle chargé");
+        let thermal = self.thermal_tier.clone();
+
+        let mut builder = RequestBuilder::new()
+            .add_message(TextMessageRole::User, req.prompt.clone())
+            .set_sampler_max_len(req.max_new_tokens as usize);
+
+        if req.sampling.temperature > 0.0 {
+            builder = builder.set_sampler_temperature(req.sampling.temperature as f64);
+        }
+        if req.sampling.top_p > 0.0 && req.sampling.top_p < 1.0 {
+            builder = builder.set_sampler_topp(req.sampling.top_p as f64);
+        }
+        if req.sampling.top_k > 0 {
+            builder = builder.set_sampler_topk(req.sampling.top_k as usize);
+        }
+
+        self.runtime.block_on(async {
+            let mut stream = model
+                .stream_chat_request(builder)
+                .await
+                .map_err(|e| OellError::Backend(format!("mistralrs stream: {e}")))?;
+
+            let mut prompt_tokens: u32 = 0;
+            let mut generated_tokens: u32 = 0;
+            let mut stop = StopReason::EndOfTurn;
+
+            while let Some(chunk) = stream.next().await {
+                if thermal_critical(&thermal) {
+                    stop = StopReason::Thermal;
+                    break;
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    stop = StopReason::Cancelled;
+                    break;
+                }
+                match chunk {
+                    Response::Chunk(c) => {
+                        if let Some(u) = c.usage {
+                            prompt_tokens = u.prompt_tokens as u32;
+                            generated_tokens = u.completion_tokens as u32;
+                        }
+                        if let Some(text) =
+                            c.choices.first().and_then(|ch| ch.delta.content.as_ref())
+                        {
+                            if !text.is_empty() {
+                                if on_piece(text) == Flow::Stop {
+                                    stop = StopReason::Guard;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Response::InternalError(e) => {
+                        return Err(OellError::Backend(format!("mistralrs: {e}")));
+                    }
+                    Response::ValidationError(e) => {
+                        return Err(OellError::InvalidArgument(format!("mistralrs: {e}")));
+                    }
+                    _ => {}
+                }
+            }
+
+            if generated_tokens >= req.max_new_tokens && stop == StopReason::EndOfTurn {
+                stop = StopReason::MaxTokens;
+            }
+
+            Ok(GenStats {
+                prompt_tokens,
+                generated_tokens,
+                stop,
+            })
+        })
     }
 
     fn image_tokens(&self) -> u32 {
