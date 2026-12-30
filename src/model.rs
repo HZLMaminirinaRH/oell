@@ -455,8 +455,11 @@ impl ModelContext {
             stop
         );
         let tok_per_s = obs.tok_per_s;
-        if let Decision::Change(p) = inner.controller.observe(&obs) {
-            inner.pending = Some(p);
+        // Un appel d'un seul jeton (préparation du moteur) ne mesure rien : il ne doit pas faire réduire le contexte.
+        if max_new > 1 {
+            if let Decision::Change(p) = inner.controller.observe(&obs) {
+                inner.pending = Some(p);
+            }
         }
         Ok(ChatOutcome {
             text,

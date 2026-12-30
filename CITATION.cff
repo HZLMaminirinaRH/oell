@@ -3,7 +3,7 @@ message: "Si vous utilisez ce logiciel, veuillez le citer comme suit."
 title: "oell"
 abstract: "Moteur d'inférence GGUF multimodal adaptatif, hors ligne, pour Android (Rust, llama.cpp et Kotlin)."
 type: software
-version: 0.1.1
+version: 0.1.2
 license: Apache-2.0
 repository-code: "https://github.com/HZLMaminirinaRH/oell"
 authors:

@@ -124,3 +124,4 @@ Voir le tableau « Résidence du projecteur » du README et `docs/llama-backend.
 - Constaté : fermeture par Android au repos en arrière-plan (mémoire) ; résumé des anciens échanges non enregistré.
 - Entre les sessions 2 et celle-ci : voir `git log` (non détaillé dans ce journal).
 - Résumé des anciens échanges désormais enregistré ; textes agrandis (15 sp au moins), zoom au pincement sur les autres écrans (non encore constaté sur téléphone).
+- Préparation du moteur après une photo (le cache est effacé par le tour avec image) : effet à mesurer sur téléphone.

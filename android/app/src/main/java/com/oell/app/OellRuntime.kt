@@ -28,6 +28,7 @@ import com.oell.engine.Role
 import com.oell.engine.RollingSummary
 import com.oell.engine.StorageManager
 import com.oell.engine.SystemPrompts
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -569,6 +570,30 @@ object OellRuntime {
     }
 
     /** `previous` : réponse à prolonger, déjà retirée de [messages] ; `null` pour une nouvelle réponse. */
+    /** Préparation en cours après une photo, et « Arrêter » touché pendant qu'une question l'attend. */
+    private var preparation: Job? = null
+    private var stopAsked = false
+
+    /**
+     * Après une photo, le moteur efface tout son cache : la question suivante relirait toute la conversation.
+     * On la lui fait relire tout de suite (un seul jeton, jamais affiché), pendant la lecture de la réponse.
+     */
+    private fun prepareAfterPhoto(e: GGUFEngine) {
+        val history = buildList {
+            val asked = messages.filter { it.role == Role.USER }.map { it.content }
+            add(ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, asked)))
+            addAll(messages)
+            add(ChatMessage(Role.USER, "Merci")) // question factice : seul ce qui la précède sera réutilisé
+        }
+        val sent = history.map(::withCircuitNotes).map(SystemPrompts::inItsLanguage)
+        val known = summary
+        sampleThermal(e)
+        preparation = scope.launch {
+            e.generateStream(sent, 1, null, 0, "", known) { true }
+            thermalHot = false
+        }
+    }
+
     private fun generate(e: GGUFEngine, previous: ChatMessage?, photo: Photo? = null) {
         lastHadPhoto = photo != null
         val statsBefore = lastStats
@@ -577,6 +602,7 @@ object OellRuntime {
         lastStats = null
         streamingText = start
         generating = true
+        stopAsked = false
         saveChat(previous)
         appContext?.let(KeepAliveService::start)
         appContext?.let { ExitReport.note(it, generating = true) }
@@ -590,6 +616,18 @@ object OellRuntime {
             }
         }
         scope.launch {
+            preparation?.join() // son travail sert à cette question
+            if (stopAsked) {
+                thermalWatch.cancel()
+                previous?.let { messages.add(it) }
+                lastStats = statsBefore
+                streamingText = ""
+                generating = false
+                saveChat()
+                appContext?.let { ExitReport.note(it, generating = false) }
+                releaseWhenQuiet()
+                return@launch
+            }
             val history = buildList {
                 val asked = messages.filter { it.role == Role.USER }.map { it.content }
                 add(ChatMessage(Role.SYSTEM, SystemPrompts.forConversation(profile, asked)))
@@ -640,6 +678,8 @@ object OellRuntime {
             streamingText = ""
             generating = false
             appContext?.let { ExitReport.note(it, generating = false) }
+            val answered = result.getOrNull()?.let { !it.tooHot && it.stop != "Cancelled" } == true
+            if (photo != null && answered && engine === e && isCool()) prepareAfterPhoto(e)
             releaseWhenQuiet()
         }
     }
@@ -665,6 +705,7 @@ object OellRuntime {
     /** Bouton « Arrêter » : interrompt la génération (le natif rend ce qu'il a produit jusque-là). */
     fun stop() {
         speaker?.stop()
+        if (generating && preparation?.isActive == true) stopAsked = true
         engine?.cancelGeneration()
     }
 
