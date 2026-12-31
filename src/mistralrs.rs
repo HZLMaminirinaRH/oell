@@ -72,6 +72,8 @@ impl MistralRsBackend {
             .block_on(async {
                 mistralrs::GgufModelBuilder::new("/proc/self/fd".to_string(), files)
                     .with_force_cpu()
+                    .with_max_num_seqs(1)
+                    .with_prefix_cache_n(None)
                     .build()
                     .await
             })
