@@ -74,6 +74,8 @@ impl MistralRsBackend {
                     .with_force_cpu()
                     .with_max_num_seqs(1)
                     .with_prefix_cache_n(None)
+                    .with_max_num_seqs(1)
+                    .with_prefix_cache_n(None)
                     .build()
                     .await
             })
