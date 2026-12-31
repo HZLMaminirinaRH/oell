@@ -518,6 +518,9 @@ oell_ctx* oell_ctx_new(oell_model* m, int32_t n_ctx, int32_t n_threads, char* er
         p.n_ubatch = p.n_batch;
         p.n_threads = n_threads;
         p.n_threads_batch = n_threads;
+        p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        p.type_k = GGML_TYPE_Q8_0;
+        p.type_v = GGML_TYPE_Q8_0;
         p.no_perf = true;
         llama_context* ctx = llama_init_from_model(m->model, p);
         if (ctx == nullptr) {
