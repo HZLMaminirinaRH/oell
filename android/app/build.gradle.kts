@@ -14,7 +14,7 @@ android {
         // versionCode croît à chaque exécution de la CI : Android refuse d'installer une version plus basse.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         // Surchargeable : gradle -Poell.versionName=0.2.0
-        versionName = providers.gradleProperty("oell.versionName").getOrElse("0.1.3")
+        versionName = providers.gradleProperty("oell.versionName").getOrElse("0.1.2")
 
         ndk { abiFilters += "arm64-v8a" }   // la bibliothèque Rust n'est produite que pour arm64
     }
