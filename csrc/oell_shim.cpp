@@ -212,6 +212,7 @@ int run_generation(oell_ctx* c, const llama_vocab* v, const oell_sampling* s,
         if (s->top_p > 0.0f && s->top_p < 1.0f) {
             llama_sampler_chain_add(smpl.s, llama_sampler_init_top_p(s->top_p, 1));
         }
+        llama_sampler_chain_add(smpl.s, llama_sampler_init_min_p(0.05f, 1));
         llama_sampler_chain_add(smpl.s, llama_sampler_init_temp(s->temperature));
         llama_sampler_chain_add(smpl.s, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
     }
