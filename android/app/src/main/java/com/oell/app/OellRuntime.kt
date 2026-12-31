@@ -243,7 +243,7 @@ object OellRuntime {
     private fun isCool(): Boolean {
         val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
         val headroom = pm.getThermalHeadroom(THERMAL_FORECAST_S)
-        return pm.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE && !(headroom >= 0.85f)
+        return pm.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE && !(headroom >= 0.70f)
     }
 
     /** Condense les messages sortis de la fenêtre. « Arrêter » l'interrompt ; l'ancien résumé est alors gardé. */
